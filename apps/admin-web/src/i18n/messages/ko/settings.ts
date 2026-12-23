@@ -152,6 +152,7 @@ export const settings: Shape<typeof zh> = {
     memory: '메모리 센터',
     recording: '대화 녹음',
     rotation: '세션 전환 및 메모리',
+    denoise: 'Input denoising',
     wireLedger: '통신 기록(wire 원장)',
   },
   special: {

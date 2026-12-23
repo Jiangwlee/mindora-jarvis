@@ -11,6 +11,7 @@ import { automation } from './automation';
 import { chat } from './chat';
 import { common } from './common';
 import { desktop } from './desktop';
+import { denoise } from './denoise';
 import { embedding } from './embedding';
 import { mcp } from './mcp';
 import { memory } from './memory';
@@ -29,4 +30,4 @@ import { shell } from './shell';
 import { start } from './start';
 import { voices } from './voices';
 
-export const ko: Messages = { common, shell, start, onboarding, setup, settings, about, chat, activity, replay, asr, audio, embedding, rotation, capabilities, canvas, mcp, readiness, pageSettings, voices, desktop, pet, photos, readingCompanion, memory, automation, tasks, artifacts };
+export const ko: Messages = { common, shell, start, onboarding, setup, settings, about, chat, activity, replay, asr, audio, embedding, rotation, capabilities, canvas, mcp, readiness, pageSettings, voices, desktop, denoise, pet, photos, readingCompanion, memory, automation, tasks, artifacts };

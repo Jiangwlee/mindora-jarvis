@@ -7,7 +7,7 @@
  * <nav> 必须是侧栏 aside 的直接子元素（glass-a2.css 的 `.cpm-glass-sidebar > nav` 画顶部那条渐隐分隔线）。
  */
 import type { KeyboardEvent, ReactNode } from 'react';
-import { ApiOutlined, DatabaseOutlined, LayoutOutlined, SettingOutlined, ThunderboltOutlined, ToolOutlined, WalletOutlined } from '@ant-design/icons';
+import { ApiOutlined, DatabaseOutlined, ExperimentOutlined, LayoutOutlined, SettingOutlined, ThunderboltOutlined, ToolOutlined, WalletOutlined } from '@ant-design/icons';
 import { Badge, Tooltip } from 'antd';
 import { NavLink } from 'react-router-dom';
 import { useMessages, type Messages } from '../../i18n/messages';
@@ -38,6 +38,7 @@ const NAV_ITEMS: ReadonlyArray<{ to: string; icon: ReactNode; key: keyof Message
   { to: '/memory', icon: <DatabaseOutlined />, key: 'memory' },
   { to: '/capabilities', icon: <ToolOutlined />, key: 'capabilities' },
   { to: '/automation', icon: <ThunderboltOutlined />, key: 'automation' },
+  { to: '/denoise-lab', icon: <ExperimentOutlined />, key: 'denoise' },
 ];
 
 /** 展开态一行的样式（选中 = 卡片底 + 细描边；玻璃外观由 glass-a2.css 的 .cpm-side-nav.active 接管）。 */

@@ -154,6 +154,7 @@ export const settings: Shape<typeof zh> = {
     memory: 'Центр памяти',
     recording: 'Запись диалогов',
     rotation: 'Переключение сеанса и память',
+    denoise: 'Input denoising',
     wireLedger: 'Журнал обмена (wire-журнал)',
   },
   special: {

@@ -9,7 +9,7 @@
  * - 音频设备：麦克风 / 输出设备的枚举与选择（与摄像头同一套：xxxDevices + xxxDeviceId + setXxxDevice），
  *   选择记在 localStorage（store/audioDevices.ts），devicechange 时按 planMicDeviceChange 回退系统默认 / 切回所选设备；
  * - 下行：unit.tick（时间轴）、audio.out（24kHz 播放队列；每段口播的开播垫量按设置 interaction.playbackPreroll*，connect 时读一次，见 store/playbackPreroll.ts）、transcript.delta、
- *   delegation.update、session.state；
+ *   delegation.update、session.state、audio.inject.state（手动音频注入回执，转交 store/audioCollection）；
  * - 打断：先本地停播清队（毫秒级），再发 control:interrupt；打断后被打断回合（turn ≤ droppedTurn）的
  *   残留 audio.out / 助手转写一律丢弃、新回合照常，对应气泡标「已打断」（规则见 store/interruptGate.ts）；
  * - 断开只由两个来源触发：用户点「断开」/ 服务端关闭 WS——组件卸载不再断流。
@@ -154,6 +154,7 @@ import { useSessionPrefs } from './sessionPrefs';
 import type { DelegationTaskView, SessionVoiceState, UtteranceItem, VoiceInfo } from '@cpmo/protocol';
 import { VOICES_QUERY_KEY } from '../utils/voiceLibrary';
 import { sessionVoiceNoticeText, takeSessionVoiceAlert } from './sessionVoice';
+import { useAudioCollectionStore } from './audioCollection';
 
 export type { HydratedSessionInfo } from './hydrate';
 export type { WorkspaceUnit, UnitToolEvent, UnitVideoSource } from './unitTracks';
@@ -313,6 +314,14 @@ export interface InteractionSessionState extends SessionFrameView {
   sendText(text: string): boolean;
   /** 静态图片输入：进入统一 Fork；当前后台仅保留轨道能力，不送给文本模型。 */
   sendImage(image: { data: string; mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; source?: 'upload' | 'camera' | 'screen' }): boolean;
+  /**
+   * 手动音频注入：把一段 16 kHz 单声道 PCM16（base64）排进本会话的注入队列——服务端在会话音频时钟上
+   * 用注入片段逐块替换上行麦克风，播完自动恢复。仅在已连接时发送；进度 / 停止回执经 audio.inject.state
+   * 转交音频合集 store（store/audioCollection）。
+   */
+  injectAudio(audio: { id: string; name?: string; pcm16: string; sampleRate?: number }): boolean;
+  /** 停止注入：带 id 只停该条（当前或排队中），不带清空全部并立刻恢复麦克风。 */
+  stopAudioInject(id?: string): boolean;
   /** 可交互卡片点选：元素带 actionId 时点选上报（card.event；绕过 MiniCPM-o 5.5 worker）。 */
   sendCardEvent(event: { cardId?: string; eventId?: string; actionId: string; payload?: unknown }): void;
   setMuted(muted: boolean): void;
@@ -691,6 +700,10 @@ export const useInteractionSessionStore = create<InteractionSessionState>()((set
         // 服务端存好了：刷新照片查询（对话流内联 / 成果页同一前缀），提示一句去哪儿找
         void queryClient.invalidateQueries({ queryKey: PHOTOS_QUERY_KEY });
         toastSuccess(photoWords().takenToast);
+        return;
+      case 'audio.inject.state':
+        // 手动注入回执（排队 / 播放进度 / 播完 / 停止 / 失败）：转交音频合集 store（单向依赖，不回引 UI）
+        useAudioCollectionStore.getState().applyInjectState(message);
         return;
       case 'prompt.request':
         usePrompts.getState().enqueue(message.prompt);
@@ -1326,6 +1339,7 @@ export const useInteractionSessionStore = create<InteractionSessionState>()((set
     if (socket !== null && socket.readyState !== WebSocket.CLOSED) socket.close();
     void queryClient.invalidateQueries({ queryKey: ['sessions'] });
     useThinkStream.getState().finalize(); // 思考流兜底收口（折叠块不再显示「思考中…」）
+    useAudioCollectionStore.getState().resetInjectState(); // 注入回执随会话收口，不留「正在注入」残影
     set((state) => ({
       status: 'idle',
       micLevel: 0,
@@ -1523,6 +1537,22 @@ export const useInteractionSessionStore = create<InteractionSessionState>()((set
         mimeType: image.mimeType,
         source: image.source ?? 'upload',
       });
+    },
+
+    injectAudio(audio) {
+      if (get().status !== 'connected') return false;
+      return send({
+        type: 'audio.inject',
+        id: audio.id,
+        ...(audio.name !== undefined ? { name: audio.name } : {}),
+        pcm16: audio.pcm16,
+        ...(audio.sampleRate !== undefined ? { sampleRate: audio.sampleRate } : {}),
+      });
+    },
+
+    stopAudioInject(id) {
+      if (get().status !== 'connected') return false;
+      return send({ type: 'audio.inject.stop', ...(id !== undefined ? { id } : {}) });
     },
 
     /**

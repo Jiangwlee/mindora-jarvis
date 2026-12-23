@@ -245,6 +245,35 @@ export const cardEventMessageSchema = z.object({
 });
 export type CardEventMessage = z.infer<typeof cardEventMessageSchema>;
 
+/** 手动音频注入上限：PCM16 s16le 16 kHz mono 原始字节数（约 8.7 分钟；base64 后仍远小于 WS 帧上限）。 */
+export const INTERACTION_INJECT_MAX_BYTES = 16 * 1024 * 1024;
+export const INTERACTION_INJECT_MAX_BASE64_CHARS = Math.ceil(INTERACTION_INJECT_MAX_BYTES / 3) * 4;
+
+/**
+ * 手动音频注入（浏览器 → bridge）：把一段预解码的 16 kHz 单声道 PCM16 排进本会话的音频注入队列。
+ * bridge 在会话音频时钟继续走的前提下，把下一块上行麦克风帧替换为注入片段（等长 2048 样本/128ms），
+ * 注入期间麦克风帧被丢弃（由注入片段占位），队列播完自动恢复麦克风；音频时钟不断流。
+ */
+export const audioInjectMessageSchema = z.object({
+  type: z.literal('audio.inject'),
+  /** 本次注入的标识（客户端生成，进度 / 停止 / 回执都按它对账）。 */
+  id: z.string().min(1).max(128),
+  /** 展示名（文件名等；进度回执原样带回）。 */
+  name: z.string().min(1).max(200).optional(),
+  /** base64 PCM16 s16le 16 kHz mono。 */
+  pcm16: z.string().min(1).max(INTERACTION_INJECT_MAX_BASE64_CHARS),
+  /** 采样率（缺省 16000；目前只接受 16000）。 */
+  sampleRate: z.number().int().positive().optional(),
+});
+export type AudioInjectMessage = z.infer<typeof audioInjectMessageSchema>;
+
+/** 停止注入：带 id = 只移除该条（当前或排队中）；不带 = 清空当前与整个队列，立刻恢复麦克风。 */
+export const audioInjectStopMessageSchema = z.object({
+  type: z.literal('audio.inject.stop'),
+  id: z.string().min(1).max(128).optional(),
+});
+export type AudioInjectStopMessage = z.infer<typeof audioInjectStopMessageSchema>;
+
 export const interactionClientMessageSchema = z.discriminatedUnion('type', [
   audioChunkMessageSchema,
   videoFrameMessageSchema,
@@ -258,6 +287,8 @@ export const interactionClientMessageSchema = z.discriminatedUnion('type', [
   clientOpenUrlResultMessageSchema,
   clientPhotoResultMessageSchema,
   cardEventMessageSchema,
+  audioInjectMessageSchema,
+  audioInjectStopMessageSchema,
 ]);
 export type InteractionClientMessage = z.infer<typeof interactionClientMessageSchema>;
 
@@ -299,6 +330,24 @@ export const audioOutMessageSchema = z.object({
   turn: z.number().int().nonnegative().optional(),
 });
 export type AudioOutMessage = z.infer<typeof audioOutMessageSchema>;
+
+/** 手动音频注入进度/状态回执（bridge → 浏览器）：队列为空时也会发 finished / stopped / error 收尾。 */
+export const audioInjectStateMessageSchema = z.object({
+  type: z.literal('audio.inject.state'),
+  /** queued=已入队等待；playing=正在占位上行音频；finished=该条播完；stopped=被停止；error=未接受。 */
+  status: z.enum(['queued', 'playing', 'finished', 'stopped', 'error']),
+  id: z.string().min(1).optional(),
+  name: z.string().optional(),
+  /** 当前注入已占位时长（ms）。 */
+  progressMs: z.number().nonnegative().optional(),
+  /** 该条总时长（ms）。 */
+  durationMs: z.number().nonnegative().optional(),
+  /** 还在排队的条数（不含正在播的这条）。 */
+  queued: z.number().int().nonnegative().optional(),
+  /** status=error 时的原因。 */
+  error: z.string().optional(),
+});
+export type AudioInjectStateMessage = z.infer<typeof audioInjectStateMessageSchema>;
 
 /** 口播转写增量（spoken lane 文本）。 */
 export const transcriptDeltaMessageSchema = z.object({
@@ -723,6 +772,7 @@ export type ForegroundToolMessage = z.infer<typeof foregroundToolMessageSchema>;
 export const interactionServerMessageSchema = z.discriminatedUnion('type', [
   unitTickMessageSchema,
   audioOutMessageSchema,
+  audioInjectStateMessageSchema,
   transcriptDeltaMessageSchema,
   transcriptPartialMessageSchema,
   transcriptThinkMessageSchema,

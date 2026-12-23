@@ -1,7 +1,17 @@
 /**
  * admin-server 接口集中管理。
  */
-import type { AgentRunCancelResult, AgentRunCountsByTask, AgentRunDetail, AgentRunList, AgentRunListQuery, BrainTaskMessage } from '@cpmo/protocol';
+import type {
+  AgentRunCancelResult,
+  AgentRunCountsByTask,
+  AgentRunDetail,
+  AgentRunList,
+  AgentRunListQuery,
+  BrainTaskMessage,
+  DenoiseProcessRequest,
+  DenoiseProcessResult,
+  DenoiseStatus,
+} from '@cpmo/protocol';
 import type {
   AsrModelVerifyResult,
   AsrStatus,
@@ -224,6 +234,10 @@ export const deleteEmbeddingModel = (id: string): Promise<SearchEmbeddingStatus>
 
 // ─── 声纹锁：状态 / 默认模型下载 / 删除（模式等开关走 PUT /config/speakerLock）──────────
 export const fetchSpeakerLockStatus = (): Promise<SpeakerLockStatus> => apiGet('/speaker-lock/status');
+// ─── 输入降噪（试听页；配置读写走 /config/denoise） ──────────────
+export const fetchDenoiseStatus = (): Promise<DenoiseStatus> => apiGet('/denoise/status');
+export const processDenoiseAudio = (request: DenoiseProcessRequest): Promise<DenoiseProcessResult> =>
+  apiPost('/denoise/process', request);
 /** 开始（或续传）下载声纹模型；force=true 先删再下。自定义模型目录时服务端回 400。 */
 export const downloadSpeakerLockModel = (force = false): Promise<SpeakerLockStatus> => apiPost('/speaker-lock/model/download', force ? { force: true } : {});
 export const deleteSpeakerLockModel = (): Promise<SpeakerLockStatus> => apiDelete('/speaker-lock/model');

@@ -34,6 +34,7 @@ export * from './recording';
 export * from './session-export';
 export * from './search';
 export * from './speaker-lock';
+export * from './denoise';
 export * from './session-replay';
 export * from './o5-doc';
 export * from './session-push';

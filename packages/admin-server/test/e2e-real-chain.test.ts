@@ -1127,3 +1127,103 @@ describe('e2e 会话中途启用视频（control media.video.on → 经会话切
     expect(browser.isOpen).toBe(true);
   }, 60_000);
 });
+
+describe('输入降噪与手动音频注入（真实链路 e2e）', () => {
+  const pcm16Of = (samples: number[]): string => {
+    const buf = Buffer.alloc(samples.length * 2);
+    samples.forEach((value, index) => buf.writeInt16LE(value, index * 2));
+    return buf.toString('base64');
+  };
+  const f32OfUnit = (unit: Record<string, unknown>): Float32Array => {
+    const buf = Buffer.from(String(unit.audio_base64 ?? ''), 'base64');
+    const samples = new Float32Array(buf.length / 4);
+    for (let i = 0; i < samples.length; i += 1) samples[i] = buf.readFloatLE(i * 4);
+    return samples;
+  };
+  const rmsOf = (samples: Float32Array, from = 0, to = samples.length): number => {
+    let sum = 0;
+    for (let i = from; i < to; i += 1) sum += samples[i]! * samples[i]!;
+    return 10 * Math.log10(sum / Math.max(1, to - from) + 1e-12);
+  };
+
+  it('audio.inject：注入片段替换上行块、播完回执并自动恢复麦克风', async () => {
+    const o5 = track(await startO5Stub({}));
+    const { browser } = await startStack({ o5Url: o5.url });
+    await waitFor('session.state(active)', () => browser.firstActive());
+    await waitFor('桩 O5 完成初始化', () => o5.framesOfType('session.init')[0]);
+
+    // 0.256 s 注入片段（4096 样本，幅值 0.25 = 8192），后面跟 8 块 128ms 麦克风静音帧。
+    // 默认响度归一化 normalize=match：注入前麦克风全是静音（无响度参考）→ 回落目标 -20 dBFS，
+    // 0.25 直流 = -12.04 dBFS → 期望幅值 0.25 × 10^((-20 + 12.04)/20) ≈ 0.0998。
+    const injectB64 = pcm16Of(new Array<number>(4096).fill(8192));
+    const expectedInject = 0.25 * Math.pow(10, (-20 - 20 * Math.log10(0.25)) / 20);
+    browser.send({ type: 'audio.inject', id: 'clip-1', name: 'clip.wav', pcm16: injectB64, sampleRate: 16000 });
+    await waitFor('audio.inject playing 回执', () => browser.ofType('audio.inject.state').find((frame) => frame.status === 'playing' && frame.id === 'clip-1'));
+    expect(browser.ofType('audio.inject.state')[0]).toMatchObject({ status: 'playing', id: 'clip-1', name: 'clip.wav' });
+    const silentChunk = Buffer.alloc(2048 * 2).toString('base64');
+    for (let i = 0; i < 8; i += 1) {
+      browser.send({ type: 'audio.chunk', pcm16: silentChunk, seq: i });
+      await sleep(15);
+    }
+    await waitFor('audio.inject finished 回执', () => browser.ofType('audio.inject.state').find((frame) => frame.status === 'finished' && frame.id === 'clip-1'));
+    await waitFor('桩 O5 收到第一个 unit', () => (o5.unitCount(1) >= 1 ? true : undefined), 10_000);
+    const unit1 = f32OfUnit(o5.unitsOf(1)[0]!);
+    expect(unit1.length).toBe(16_000);
+    // 前 4096 样本 = 注入片段（响度归一化到 -20 dBFS ≈ 0.0998）；第 4096 起恢复麦克风静音（0）
+    expect(unit1[0]).toBeCloseTo(expectedInject, 3);
+    expect(unit1[4095]).toBeCloseTo(expectedInject, 3);
+    expect(Math.abs(unit1[4096]!)).toBeLessThan(1e-4);
+    expect(Math.abs(unit1[15_999]!)).toBeLessThan(1e-4);
+
+    // 再推 8 块静音 → 第二 unit 全静音（注入不泄漏到后续）
+    for (let i = 8; i < 16; i += 1) {
+      browser.send({ type: 'audio.chunk', pcm16: silentChunk, seq: i });
+      await sleep(15);
+    }
+    await waitFor('桩 O5 收到第二个 unit', () => (o5.unitCount(1) >= 2 ? true : undefined), 10_000);
+    const unit2 = f32OfUnit(o5.unitsOf(1)[1]!);
+    expect(rmsOf(unit2)).toBeLessThan(-100);
+  }, 30_000);
+
+  it('denoise 配置（配置文件层）：上行音频进入 O5 前被频谱降噪，配置面对文件来源只读', async () => {
+    const o5 = track(await startO5Stub({}));
+    const { browser, server } = await startStack({
+      o5Url: o5.url,
+      extraConfig: { denoise: { mode: 'spectral', spectralAlgorithm: 'wiener', spectralStrength: 1.5, spectralFloor: 0.05 } },
+    });
+    await waitFor('session.state(active)', () => browser.firstActive());
+    await waitFor('桩 O5 完成初始化', () => o5.framesOfType('session.init')[0]);
+    // 配置文件提供的字段：source=file；PUT 被拒（400，指明配置文件）
+    const descriptor = await apiGet<{ fields: Array<{ key: string; value: unknown; source?: string }> }>(server, '/config/denoise');
+    expect(descriptor.fields.find((field) => field.key === 'mode')).toMatchObject({ value: 'spectral', source: 'file' });
+    const denied = await fetch(`http://127.0.0.1:${server.admin.port}/api/v1/config/denoise`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ values: { mode: 'off' } }),
+    });
+    expect(denied.status).toBe(400);
+
+    // 16 块白噪声（每块 2048 样本，幅值约 0.05）→ 2 个 1s unit
+    let seed = 7;
+    const rand = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296 * 2 - 1;
+    };
+    const chunks: string[] = [];
+    for (let c = 0; c < 16; c += 1) {
+      const samples: number[] = [];
+      for (let i = 0; i < 2048; i += 1) samples.push(Math.round(rand() * 0.05 * 32768));
+      chunks.push(pcm16Of(samples));
+    }
+    for (let i = 0; i < 16; i += 1) {
+      browser.send({ type: 'audio.chunk', pcm16: chunks[i]!, seq: i });
+      await sleep(15);
+    }
+    await waitFor('桩 O5 收到两个 unit', () => (o5.unitCount(1) >= 2 ? true : undefined), 15_000);
+    const units = o5.unitsOf(1);
+    // 第二 unit（第 1-2s，噪声估计已收敛）应明显低于输入白噪声 RMS（-30.8 dBFS）
+    const second = f32OfUnit(units[1]!);
+    expect(second.length).toBe(16_000);
+    expect(rmsOf(second)).toBeLessThan(-36);
+  }, 30_000);
+});

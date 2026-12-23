@@ -95,6 +95,7 @@ export const shell: Shape<typeof zh> = {
     memory: 'Mémoire',
     capabilities: 'Capacités',
     automation: 'Automatisation',
+    denoise: 'Denoise Lab',
     settings: 'Réglages',
   },
   session: {

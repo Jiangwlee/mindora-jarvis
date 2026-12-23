@@ -20,6 +20,7 @@ import {
   fail,
   ok,
   type AsrGateway,
+  type DenoiseGateway,
   type SearchEmbeddingGateway,
   type SpeakerLockGateway,
   type ConfigGateway,
@@ -118,6 +119,7 @@ import { registerReadingCompanionRoutes, type ReadingCompanionExportOptions } fr
 import { registerSessionRotationRoutes } from './routes-session-rotation';
 import { registerSessionAdminRoutes } from './routes-session-admin';
 import { registerI18nRoutes, type I18nRouteOptions } from './routes-i18n';
+import { registerDenoiseRoutes } from './routes-denoise';
 import { registerSystemAudioRoutes, type SystemAudioDevicesService } from './system-audio';
 import { buildStoredZip, type ZipEntry } from './zip';
 import { sendRecordingBytes } from './recording-response';
@@ -166,6 +168,8 @@ export interface ApiRouterOptions {
   searchEmbedding?: SearchEmbeddingGateway;
   /** 声纹锁网关（状态 / 默认模型下载与删除；缺省时 /speaker-lock 路由返回 503、体检不出声纹锁项）。 */
   speakerLock?: SpeakerLockGateway;
+  /** 输入降噪网关（GET /denoise/status + POST /denoise/process；缺省时 /denoise 路由返回 503）。 */
+  denoise?: DenoiseGateway;
   /** 音色库网关（GET/POST/PATCH/DELETE /voices；缺省时 /voices 路由返回 503，体检不查选用的音色文件）。 */
   voices?: VoiceLibraryGateway;
   /** 照片网关（GET /photos 列表 / 图片、DELETE；缺省时 /photos 路由返回 503）。 */
@@ -547,6 +551,7 @@ export function createApiRouter(options: ApiRouterOptions = {}): Router {
   registerAsrRoutes(router, options.asr);
   registerSearchEmbeddingRoutes(router, options.searchEmbedding);
   registerSpeakerLockRoutes(router, options.speakerLock);
+  registerDenoiseRoutes(router, options.denoise);
   registerVoiceRoutes(router, options.voices);
   registerPhotoRoutes(router, options.photos);
   registerReadingCompanionRoutes(router, options.readingCompanion, options.readingCompanionExport);

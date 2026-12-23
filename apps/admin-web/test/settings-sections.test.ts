@@ -63,6 +63,7 @@ const NAMESPACES = [
   'brain-tools',
   'canvas',
   'demo-push',
+  'denoise',
   'developer',
   'executor',
   'fork',
@@ -109,8 +110,8 @@ describe('SETTINGS_SECTIONS / buildSettingsSections', () => {
 
   it('各组去向（10-16）：brain-router 并入模型组；对话只留会话接入 + 会话切换；权限与安全 = 权限档位 + 命令执行 + 声纹锁；数据与隐私只留存档 / 录音 / 推送；开发者显式认领 fork / wire 台账，MCP 走兜底', () => {
     expect(byKey('models').available).toEqual(['o5-adapter', 'brain', 'asr', 'search', 'brain-router']);
-    // rotation（会话切换与记忆）归对话组；perception 去了自动化页，speakerLock 去了权限与安全
-    expect(byKey('conversation').available).toEqual(['interaction', 'rotation']);
+    // rotation（会话切换与记忆）与 denoise（输入降噪）归对话组；perception 去了自动化页，speakerLock 去了权限与安全
+    expect(byKey('conversation').available).toEqual(['interaction', 'rotation', 'denoise']);
     // 系统提示词组 / 音色组不认领 namespace（字段级接管，见 promptFields / fieldHomes）；o5-adapter 仍归模型组
     expect(byKey('prompts').available).toEqual([]);
     expect(byKey('voice').available).toEqual([]);
@@ -142,7 +143,7 @@ describe('SETTINGS_SECTIONS / buildSettingsSections', () => {
 
   it('注册表里没有的 namespace 自动跳过；HIDDEN_NAMESPACES 任何组都不出（兜底也不收留）', () => {
     const partial = buildSettingsSections(registry.filter((entry) => !['speakerLock', 'fork', 'experimental-x', 'pet'].includes(entry.namespace)), text);
-    expect(partial.find((section) => section.key === 'conversation')!.available).toEqual(['interaction', 'rotation']);
+    expect(partial.find((section) => section.key === 'conversation')!.available).toEqual(['interaction', 'rotation', 'denoise']);
     expect(partial.find((section) => section.key === 'permission')!.available).toEqual(['permission', 'executor']);
     expect(partial.find((section) => section.key === 'pet')!.available).toEqual([]);
     expect(partial.find((section) => section.key === 'diagnostics')!.available).not.toContain('experimental-x');

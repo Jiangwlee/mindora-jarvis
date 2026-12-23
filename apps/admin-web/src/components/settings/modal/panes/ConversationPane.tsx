@@ -10,10 +10,24 @@ import type { PaneProps } from './paneProps';
 
 /** 会话切换与记忆：strategy 下拉的显示名来自 rotation 文案域（text=整理成文本记忆 / recent=只带最近原话）。 */
 const ROTATION = 'rotation';
+const DENOISE = 'denoise';
 
 export function ConversationPane({ section, focus }: PaneProps) {
   const m = useMessages();
   useSectionHelpFallback(section);
-  const groups: NamespaceGroupDef[] = section.available.map((namespace): NamespaceGroupDef => (namespace === ROTATION ? { namespace, enumLabels: { strategy: m.rotation.strategy } } : { namespace }));
+  const groups: NamespaceGroupDef[] = section.available.map((namespace): NamespaceGroupDef => {
+    if (namespace === ROTATION) return { namespace, enumLabels: { strategy: m.rotation.strategy } };
+    if (namespace === DENOISE) {
+      return {
+        namespace,
+        enumLabels: {
+          mode: m.denoise.modes,
+          spectralAlgorithm: m.denoise.spectralAlgorithms,
+          combinedOrder: m.denoise.combinedOrders,
+        },
+      };
+    }
+    return { namespace };
+  });
   return <NamespaceGroupPane groups={groups} {...(focus !== undefined ? { focus } : {})} />;
 }

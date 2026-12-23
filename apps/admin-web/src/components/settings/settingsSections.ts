@@ -116,7 +116,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
   // 接管 o5-adapter.voice 一个字段（fieldHomes.FIELD_HOMES：深链落这里、通用行与二级弹窗不再出它）
   { key: 'voice', namespaces: [] },
   // 对话（08-02）：只留用户感知得到的会话接入 + 会话切换与记忆延续（rotation）；唤醒与人脸 → 自动化页，声纹锁 → 权限与安全
-  { key: 'conversation', namespaces: ['interaction', 'rotation'] },
+  { key: 'conversation', namespaces: ['interaction', 'rotation', 'denoise'] },
   // 系统提示词：不认领 namespace（interaction / brain 仍归对话 / 模型组），由 PromptsPane 接管 promptFields.PROMPT_FIELDS 里的字段 + 提示词预览
   { key: 'prompts', namespaces: [] },
   // 权限与安全（08-04）：权限档位 + 命令执行（允许清单 / 阻断正则 / 超时，原「任务与工具 › 执行器」）+ 声纹锁（原「对话」）
@@ -242,6 +242,7 @@ export const NAMESPACE_TEXT_KEYS: Readonly<Record<string, keyof SettingsText['na
   memory: 'memory',
   recording: 'recording',
   rotation: 'rotation',
+  denoise: 'denoise',
   'wire-ledger': 'wireLedger',
 };
 

@@ -55,6 +55,7 @@ import { StartGroupSelect } from '../components/start/StartGroupSelect';
 import { effectiveStartGroupId, startConnectOptions } from '../components/start/startSession';
 import { BackgroundRecapLine } from '../components/session/BackgroundRecapLine';
 import { AudioDeviceButton } from '../components/audio/AudioDeviceButton';
+import { AudioInjectButton } from '../components/chat/AudioInjectPanel';
 import { StartPetToggle } from '../components/start/StartPetToggle';
 import { AccountStartNotice, AccountStartPickers, useAccountKeyBlock, useAccountSession } from '../ext/account';
 import { useGlass } from '../theme/appearance';
@@ -234,6 +235,7 @@ export default function StartPage() {
           {/* 开始按钮右侧的一组圆形图标按钮（绝对定位：开始按钮始终居中，桌宠开关出现 / 消失不挪动它）：音频设备 → 桌宠开关（桌面客户端才有） */}
           <span className="cpm-start-side" style={{ position: 'absolute', left: 'calc(100% + 32px)', top: '50%', transform: 'translateY(-50%)', display: 'inline-flex', alignItems: 'center', gap: 12 }}>
             <AudioDeviceButton variant="start" />
+            <AudioInjectButton variant="start" modelReady={false} sessionActive={false} />
             <StartPetToggle />
           </span>
         </div>

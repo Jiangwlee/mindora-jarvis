@@ -33,6 +33,7 @@ const ToolsPage = lazy(() => import('./pages/ToolsPage'));
 const RulesPage = lazy(() => import('./pages/RulesPage'));
 const DiagnosticsPage = lazy(() => import('./pages/DiagnosticsPage'));
 const OnboardingPage = lazy(() => import('./pages/OnboardingPage'));
+const DenoiseLabPage = lazy(() => import('./pages/DenoiseLabPage'));
 
 /**
  * 旧路由 → 新落点（外部书签 / 拓扑能力卡 / 旧文档链接兼容）。
@@ -140,6 +141,8 @@ function MainApp() {
           <Route path="/memory" element={<Scroll><MemoryPage /></Scroll>} />
           <Route path="/capabilities" element={<Scroll><ToolsPage /></Scroll>} />
           <Route path="/automation" element={<Scroll><RulesPage /></Scroll>} />
+          {/* 降噪试听：本地音频 → 16 kHz WAV → /denoise/process 对比试听（参数面板读写配置中心 denoise 节）；PageFrame 自带滚动 */}
+          <Route path="/denoise-lab" element={<DenoiseLabPage />} />
           {/* 设置是弹窗（AppShell 里挂着）：/settings?… 只负责解析深链、开弹窗、再回到弹窗下面的页面 */}
           <Route path="/settings" element={<SettingsDeepLink />} />
           {/* 观测页（原设置 › 诊断里的 8 页）：独立全宽路由 */}

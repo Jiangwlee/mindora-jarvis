@@ -277,3 +277,19 @@ body {
     opacity: 0.12;
   }
 }
+
+/* 开始页：窄窗把「开始说话」右侧的圆形控件组（音频设备 / 音频合集 / 桌宠）改为静态排布，避免被视口裁掉 */
+@media (max-width: 760px) {
+  .cpm-mic-row {
+    flex-wrap: wrap;
+    row-gap: 12px;
+    max-width: 100%;
+  }
+  .cpm-start-side {
+    position: static !important;
+    left: auto !important;
+    top: auto !important;
+    transform: none !important;
+    margin-left: 0 !important;
+  }
+}

@@ -109,6 +109,7 @@ export const shell = {
     memory: '记忆',
     capabilities: '能力',
     automation: '自动化',
+    denoise: '降噪试听',
     settings: '设置',
   },
   /** 会话命名 / 时间格式化（api/sessions；侧栏、开始页、对话页共用）。 */

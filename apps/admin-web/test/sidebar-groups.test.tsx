@@ -213,8 +213,8 @@ describe('收起态：图标栏', () => {
     expect(html).toContain(`aria-label="${zh.rail.sessions}"`);
     // 00-03：搜索入口收起态也有（同展开态：跳成果页）
     expect(html).toContain(`aria-label="${zh.searchSessionsAndArtifacts}"`);
-    // 展开 / 新会话 / 搜索 / 会话列表 4 个 + 6 个导航 + 设置；开发环境（有 Coding 前台地址）再加一个「Coding 前台」入口
-    expect(count(html, /cpm-side-rail-btn/g)).toBe(CODING_FRONT_IN_NEW_TAB ? 12 : 11);
+    // 展开 / 新会话 / 搜索 / 会话列表 4 个 + 7 个导航（含降噪试听） + 设置；开发环境（有 Coding 前台地址）再加一个「Coding 前台」入口
+    expect(count(html, /cpm-side-rail-btn/g)).toBe(CODING_FRONT_IN_NEW_TAB ? 13 : 12);
     if (CODING_FRONT_IN_NEW_TAB) expect(html).toContain(`aria-label="${zh.openCoding}"`);
     // 00-03 / X1：底部状态点是可点的按钮（打开就绪中心），悬停文案照旧
     expect(html).toMatch(/<button type="button" aria-label="[^"]+" class="cpm-side-rail-status/);

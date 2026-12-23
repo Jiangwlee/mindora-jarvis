@@ -175,6 +175,16 @@ export { AsrCenter, ASR_LOCAL_MODELS, asrConfigSpec, createAsrGateway, type AsrP
 // 音色库（GET/POST/PATCH/DELETE /voices：设置 › 音色；o5-adapter.voice 选用）
 export { VoiceLibrary, VoiceLibraryError, convertToWav, createVoiceLibraryGateway, normalizeVoiceAudio, trimRange, voicedSeconds } from './plugins/voice-library';
 export { PhotoAlbum, PhotoSaveError, createPhotoAlbumGateway } from './plugins/photo-album';
+export {
+  DenoiseCenter,
+  DenoiseEngine,
+  SpectralDenoiser,
+  createDenoiseGateway,
+  denoiseConfigSpec,
+  spectralDenoisePcm16,
+  pcm16ToFloat32,
+  float32ToPcm16,
+} from './plugins/denoise';
 // 浏览器伴读（本机 WS 服务等 Chrome 扩展连入；admin-server /reading-companion/status 与「导出扩展」走它的网关）
 export {
   ReadingCompanionCenter,

@@ -7,6 +7,7 @@ import type { ConfigOverlay } from './index';
 
 export const ko: ConfigOverlay = {
   namespaces: {
+    'denoise': { label: 'Input denoising', description: 'Denoise session uplink audio (microphone and manually injected clips) before it reaches the voice model: spectral (spectral subtraction / Wiener filter) and neural (GTCRN, bundled model), alone or combined. Works from the settings page, the chat voice bar, PUT /api/v1/config/denoise and the denoise section of ~/.cpm-harness/config.json (config file wins); changes apply immediately.' },
     'agent-runner': { label: '하위 에이전트 (CLI 에이전트)', description: '하위 에이전트(내부 이름 agent-runner): 서드파티 CLI 에이전트(Claude Code / Codex / Grok / OpenCode / OpenHands / dsh)를 작업 워크스페이스에서 실행하고, 질문과 승인 요청을 당신에게 전달합니다.' },
     'appearance': { label: '외관', description: '인터페이스 스타일, 색상 테마, 투명도. 리퀴드 글래스(기본)는 보기 좋지만 GPU와 배터리를 더 사용합니다. 끄면 표준 인터페이스로 돌아가 리소스 사용이 줄어듭니다. 색상 테마는 두 스타일 모두에 적용되고, 투명도는 리퀴드 글래스에서만 적용됩니다.' },
     'asr': { label: '음성 전사 (ASR)', description: '사용자 음성 세그먼트가 끝나면 비동기로 전사하여 utterances.text에 채웁니다: 이 기기에서 실행(sherpa-onnx 오프라인 모델, 기본값, 처음 사용할 때 모델 다운로드) 또는 설정한 외부 서비스(OpenAI-compatible / Alibaba Cloud DashScope / 사용자 지정 HTTP).' },
@@ -43,6 +44,16 @@ export const ko: ConfigOverlay = {
     'coding-agent': { label: '코딩 프런트 도어', description: '코딩 프런트 도어(apps/coding-web)에서 시작한 음성 세션에서는 백그라운드로 위임한 작업을 등록한 작업 공간에서 로컬 코딩 에이전트(Claude Code / Codex / DeepSeek Harness…)가 수행합니다. MiniCPM-o 5.5는 대화만 담당합니다. 기존 관리 화면의 세션은 영향을 받지 않고 계속 작업 모델을 사용합니다.' },
   },
   fields: {
+    // denoise
+    'denoise.mode': { label: 'Denoise mode', help: 'off = off (default); spectral = spectral denoise only; neural = neural network (GTCRN) only; combined = both (order set by Combined order). Applies to microphone uplink and manually injected audio; changes take effect from the next audio chunk.' },
+    'denoise.spectralAlgorithm': { label: 'Spectral algorithm', help: 'Spectral subtraction: classic power-domain over-subtraction, cheapest and very noticeable; Wiener filter: decision-directed a-priori SNR, fewer musical artifacts and more natural (default).' },
+    'denoise.spectralStrength': { label: 'Strength', help: 'Over-subtraction / Wiener strength (0.1–4, default 1.5). Higher removes more; too high may eat consonants or sound underwater.' },
+    'denoise.spectralFloor': { label: 'Noise floor', help: 'Lower bound on the gain (0–0.5, default 0.05, about -26 dB). Higher keeps more ambient noise for a natural sound; lower leaves a cleaner background but may add musical noise.' },
+    'denoise.combinedOrder': { label: 'Combined order', help: 'neural-first = neural network first, then spectral cleanup (default); spectral-first = spectral first for stationary noise, then neural for leftovers.' },
+    'denoise.normalize': { label: 'Loudness normalization', help: 'Loudness alignment while processing audio. off = no loudness processing; match (default) = align to the input — denoised speech gets its loudness restored (streaming compensates on speech segments only and never re-amplifies removed noise), injected clips align with your microphone speech level (falls back to Target loudness when no microphone reference yet), and the lab output matches the original clip for a fair A/B; target = align everything to Target loudness. Peak protection (see Peak ceiling) is always on while enabled; injected clips are normalized regardless of the denoise mode.' },
+    'denoise.targetRmsDb': { label: 'Target loudness', help: 'The loudness (RMS, dBFS; -40–0, default -20 — close to normal speech with ample peak headroom) that target mode aligns to; also the fallback for injected clips in match mode when no microphone reference is available.' },
+    'denoise.peakLimitDb': { label: 'Peak ceiling', help: 'Peak-protection limit (dBFS; -12–0, default -1): samples above it after normalization or compensation are pulled back (exact whole-clip scaling offline, soft limiting when streaming) to prevent clipping; below the ceiling nothing is touched.' },
+    'denoise.enabled': { label: '활성화', help: 'Plugin-level switch: when off, capability methods return a "disabled" degradation notice (the service stays registered; data and observability are kept); turning it back on restores everything.' },
     // coding-agent
     'coding-agent.enabled': { label: '코딩 에이전트로 실행' },
     'coding-agent.continueCallHistory': { label: '세션으로 돌아올 때 지난 통화 이어가기' },

@@ -32,6 +32,7 @@ import { setTimeout as retryDelay } from 'node:timers/promises';
 import { buildSessionMemory, contextTokens } from './session-memory';
 import { RETRIEVE_MEMORY_TOOL_DEFINITION, retrieveMemoryArgsSchema } from './retrieve-memory-tool';
 import { UserSpeechGate } from './user-speech';
+import { AudioInjector, type AudioInjectLoudnessOptions } from './audio-injector';
 import { isSemanticDialect } from '../o5-adapter/wire-dialect';
 import { Context } from 'cordis';
 import { z } from 'zod';
@@ -199,6 +200,8 @@ import type { PreparedSession } from '../o5-adapter/prepared-session';
 import { renderHandoffDelta } from './handoff-delta';
 import { HandoffResults } from './handoff-results';
 import type {} from '../foreground-archive';
+import type { DenoiseStreamHandle } from '../denoise';
+import { MicLoudnessTracker } from '../denoise/loudness';
 import type { SessionRotationService } from '../session-rotation';
 import type { FrontendToolProjectionEvent } from '../tool-registry';
 import { BUS_TOPIC_USER_PROMPT, type UserPrompt } from '@cpmo/protocol';
@@ -1578,6 +1581,13 @@ function unitIndexOf(inputId: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/** 上行音频块的随行元数据（decouple 降噪异步链：捕获当期 force_listen / 视频帧 / seq）。 */
+interface ForegroundAudioMeta {
+  forceListen?: boolean;
+  videoFrames?: string[];
+  framingSeq?: number;
+}
+
 class CoreInteractionDuplex implements InteractionDuplex {
   private listener: ((message: InteractionServerMessage) => void) | undefined;
   private sessionId: string | undefined;
@@ -1702,6 +1712,16 @@ class CoreInteractionDuplex implements InteractionDuplex {
   private lastVideoFrameSource: string | undefined;
   /** 正在 pushAudio 的上行音频块 seq：onUnitFramed 随 unit.tick 回报「凑满本 unit 的那一块」（push 返回后清掉）。 */
   private framingAudioSeq: number | undefined;
+  /** 手动音频注入队列：上行音频块到达时用注入片段替换麦克风内容（注入期间麦克风被占位丢弃，时钟照走）。 */
+  private readonly audioInjector = new AudioInjector();
+  /** 近端麦克风响度（门控功率 EMA）：手动注入音频「与麦克风语音响度对齐」的目标来源。 */
+  private readonly micLoudness = new MicLoudnessTracker();
+  /** 输入降噪流（按会话懒开；config 热更新或会话切换时由 worker 内部按配置重建状态）。 */
+  private denoiseStream: DenoiseStreamHandle | undefined;
+  /** 降噪异步链（严格保序：chunk N 的处理结果先于 N+1 进入 o5.pushAudio，绝不乱序/丢块）。 */
+  private denoiseChain: Promise<void> = Promise.resolve();
+  /** 会话代次：停止 / 重新开会话时 +1，作废在途的降噪结果。 */
+  private denoiseGeneration = 0;
   /**
    * 本连接在跑的委派：taskId → settle（解除该任务的回填订阅；任务终态或会话收尾时调用）
    * + 首调用 toolCallId / startedAt。
@@ -1847,7 +1867,37 @@ class CoreInteractionDuplex implements InteractionDuplex {
     // Only speech that cancels preparation can return to the still-open old session.
     if (this.handoff && !this.handoffMayDefer &&
         ['audio.chunk', 'video.frame', 'image.input', 'text.input'].includes(message.type)) return;
+    // 手动音频注入：用注入片段替换本块麦克风内容（等长 128ms 块），音频时钟仍由浏览器上行驱动；
+    // 仅在语音模型侧已就绪时消费，否则保持排队（避免注入片段在后端未就绪时被安静丢掉）。
+    // 替换前先把原始麦克风字节留档（响度跟踪只看真实麦克风，注入内容不参与目标估计）。
+    let micPcm16: Uint8Array | undefined;
     if (message.type === 'audio.chunk' && this.sessionId !== undefined) {
+      try {
+        micPcm16 = new Uint8Array(Buffer.from(message.pcm16, 'base64'));
+      } catch {
+        micPcm16 = undefined; // 旁路纪律：解码失败不拦消息流转
+      }
+    }
+    if (message.type === 'audio.chunk' && this.sessionId !== undefined && this.backendUp && this.audioInjector.hasPending()) {
+      const samples = Math.floor((micPcm16 ?? Buffer.from(message.pcm16, 'base64')).length / 2);
+      if (samples > 0) {
+        const injected = this.audioInjector.take(samples, Date.now());
+        if (injected !== undefined) {
+          for (const event of injected.events) this.emit(event);
+          // injected 标记只在本进程内流转（不进 zod 校验 / 台账）：声纹锁对显式手动注入放行
+          message = { ...message, pcm16: Buffer.from(injected.pcm16).toString('base64'), injected: true } as InteractionClientMessage;
+        }
+      }
+    }
+    if (message.type === 'audio.chunk' && this.sessionId !== undefined) {
+      // 近端麦克风响度跟踪（注入归一化的对齐目标；只统计真实麦克风块，无声块在跟踪器内部门控）
+      if (micPcm16 !== undefined && (message as { injected?: unknown }).injected !== true) {
+        try {
+          this.micLoudness.observePcm16(micPcm16);
+        } catch {
+          // 旁路纪律
+        }
+      }
       const voiced = this.userSpeech.observe(Buffer.from(message.pcm16, 'base64'), USER_VOICE_RMS_DB);
       if (voiced) {
         this.lastUserVoiceAt = Date.now();
@@ -1951,6 +2001,34 @@ class CoreInteractionDuplex implements InteractionDuplex {
         // 委托 brain 处理事件并产新卡；不回任何直接文案（点选的回应是后来下发的 card.update）。
         this.delegateCardEvent(message);
         break;
+      case 'audio.inject': {
+        if (this.sessionId === undefined || this.stopping) {
+          this.emit({
+            type: 'audio.inject.state',
+            status: 'error',
+            id: message.id,
+            ...(message.name !== undefined ? { name: message.name } : {}),
+            error: '会话尚未开始，无法注入音频',
+          });
+          break;
+        }
+        const pcm16 = new Uint8Array(Buffer.from(message.pcm16, 'base64'));
+        const result = this.audioInjector.enqueue(
+          {
+            id: message.id,
+            ...(message.name !== undefined ? { name: message.name } : {}),
+            pcm16,
+            sampleRate: message.sampleRate ?? 16_000,
+          },
+          this.resolveInjectionLoudness(),
+        );
+        for (const event of result.events) this.emit(event);
+        break;
+      }
+      case 'audio.inject.stop': {
+        for (const event of this.audioInjector.stop(message.id, Date.now())) this.emit(event);
+        break;
+      }
       case 'control':
         switch (message.action) {
           case 'mute':
@@ -1988,6 +2066,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
   stop(options: InteractionStopOptions = {}): void {
     if (this.stopping) return;
     this.stopping = true;
+    this.resetAudioPipeline();
     this.settlePendingUtterance();
     this.stopCuaLive();
     this.endCatchUp(false);
@@ -2145,6 +2224,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
     }
     // 拿到通道后定下本场会话的语音参数（之后每一代连接都用它，中途改设置只影响下一场）
     ctx.o5.pinSessionAudio?.();
+    this.resetAudioPipeline();
     this.muted = muteOnConnect;
     const record = ctx.taskSession.create();
     this.sessionId = record.id;
@@ -3278,31 +3358,123 @@ class CoreInteractionDuplex implements InteractionDuplex {
       this.lastVideoFrameSource = typeof payload.source === 'string' ? payload.source : undefined;
       return;
     }
-    const chunk = frame.payload as { pcm16: string; seq?: unknown };
+    const chunk = frame.payload as { pcm16: string; seq?: unknown; injected?: unknown };
     let pcm16 = new Uint8Array(Buffer.from(chunk.pcm16, 'base64'));
     // 声纹门控上移：enforce 模式判为非主人的片换成等长静音喂 O5——既挡住非主人声音进模型、又不断 unit 时钟。
     // 旁路纪律全在 gateForegroundAudio 里：缺席 / 不在门控 / 判定未回 / 异常一律原样放行，绝不吞音频时钟。
-    pcm16 = this.gateForegroundAudio(pcm16);
+    // 手动注入（injected=true）是用户显式点选的文件输入，不走声纹门控（否则非主人音频会被静默换成静音）。
+    if (chunk.injected !== true) pcm16 = this.gateForegroundAudio(pcm16);
     const forceListen = this.forceListenPending;
     this.forceListenPending = false;
+    const framingSeq = typeof chunk.seq === 'number' && Number.isInteger(chunk.seq) && chunk.seq >= 0 ? chunk.seq : undefined;
+    // video 模式每 unit 附最后一帧（audio 模式下 framer 自动忽略）
+    const videoFrames = this.lastVideoFrame !== undefined ? [this.lastVideoFrame] : undefined;
+    const meta: ForegroundAudioMeta = {
+      ...(forceListen ? { forceListen: true } : {}),
+      ...(videoFrames !== undefined ? { videoFrames } : {}),
+      ...(framingSeq !== undefined ? { framingSeq } : {}),
+    };
+    // 输入降噪（denoise 插件）：只在进 O5 的咽喉处处理（感知旁路保持裸采集）；关闭时保持同步直通原行为
+    const denoise = this.center.context.denoise;
+    if (denoise !== undefined && (denoise.active || this.denoiseStream !== undefined) && pcm16.length >= 2) {
+      this.enqueueDenoisedAudio(pcm16, meta);
+      return;
+    }
+    this.pushForegroundAudio(pcm16, meta);
+  }
+
+  /** 把一块（可能已降噪的）上行音频交给 O5 适配器（原 feedCerebellum 尾段逻辑）。 */
+  private pushForegroundAudio(pcm16: Uint8Array, meta: ForegroundAudioMeta): void {
     // 回填兜底：戳出的 force_listen 随本片段上行后，才起下一轮等待（还有次数的话）
-    if (forceListen && this.speakNudgeAwaitingUnit) {
+    if (meta.forceListen === true && this.speakNudgeAwaitingUnit) {
       this.speakNudgeAwaitingUnit = false;
       if (this.speakNudgeAttempts < this.center.config.speakNudgeMaxAttempts) this.scheduleSpeakNudge();
     }
-    this.framingAudioSeq = typeof chunk.seq === 'number' && Number.isInteger(chunk.seq) && chunk.seq >= 0 ? chunk.seq : undefined;
+    this.framingAudioSeq = meta.framingSeq;
     try {
       this.center.context.o5.pushAudio({
         pcm16,
-        ...(forceListen ? { forceListen: true } : {}),
-        // video 模式每 unit 附最后一帧（audio 模式下 framer 自动忽略）
-        ...(this.lastVideoFrame !== undefined ? { videoFrames: [this.lastVideoFrame] } : {}),
+        ...(meta.forceListen === true ? { forceListen: true } : {}),
+        ...(meta.videoFrames !== undefined ? { videoFrames: meta.videoFrames } : {}),
       });
     } catch {
       // 分帧器关闭等瞬态：丢本片，不拖累时钟
     } finally {
       this.framingAudioSeq = undefined;
     }
+  }
+
+  /**
+   * 降噪异步链：严格保序（上一块处理完才处理下一块），处理完才 pushAudio；会话结束 / 切换代次作废在途结果。
+   * 旁路纪律：denoise 流句柄内部已 fail-open（失败返回原片），这里再兜一层 catch——绝不让降噪异常吞掉音频时钟。
+   */
+  private enqueueDenoisedAudio(pcm16: Uint8Array, meta: ForegroundAudioMeta): void {
+    const denoise = this.center.context.denoise;
+    if (denoise === undefined) {
+      this.pushForegroundAudio(pcm16, meta);
+      return;
+    }
+    let stream = this.denoiseStream;
+    if (stream === undefined) {
+      try {
+        stream = denoise.createStream();
+        this.denoiseStream = stream;
+      } catch {
+        this.pushForegroundAudio(pcm16, meta);
+        return;
+      }
+    }
+    const currentStream = stream;
+    const generation = this.denoiseGeneration;
+    this.denoiseChain = this.denoiseChain
+      .then(async () => {
+        if (generation !== this.denoiseGeneration || this.stopping) return;
+        let processed = pcm16;
+        try {
+          processed = await currentStream.process(pcm16);
+        } catch {
+          processed = pcm16;
+        }
+        if (generation !== this.denoiseGeneration || this.stopping) return;
+        this.pushForegroundAudio(processed, meta);
+      })
+      .catch(() => undefined);
+  }
+
+  /** 会话收尾 / 新会话：清空注入队列、关闭降噪流并作废在途降噪结果。 */
+  private resetAudioPipeline(): void {
+    this.denoiseGeneration += 1;
+    const stream = this.denoiseStream;
+    this.denoiseStream = undefined;
+    this.denoiseChain = Promise.resolve();
+    if (stream !== undefined) {
+      try {
+        stream.close();
+      } catch {
+        // 旁路纪律
+      }
+    }
+    this.audioInjector.clear();
+  }
+
+  /**
+   * 注入音频的响度归一化参数（denoise 配置面 normalize/targetRmsDb/peakLimitDb + 近端麦克风响度）：
+   * match＝对齐麦克风语音响度（无历史回落 targetRmsDb），target＝对齐 targetRmsDb；
+   * denoise 插件缺席 / 停用 / normalize=off 时 undefined＝原样入队（与降噪模式无关性只在插件在场时成立——
+   * 响度字段住在 denoise 命名空间，插件总开关关闭即整体停用）。
+   */
+  private resolveInjectionLoudness(): AudioInjectLoudnessOptions | undefined {
+    const denoise = this.center.context.denoise;
+    if (denoise === undefined || !denoise.enabled) return undefined;
+    const loudness = denoise.loudness;
+    if (loudness.normalize === 'off') return undefined;
+    const micDb = this.micLoudness.rmsDb;
+    return {
+      normalize: loudness.normalize,
+      targetRmsDb: loudness.targetRmsDb,
+      peakLimitDb: loudness.peakLimitDb,
+      ...(micDb !== undefined ? { referenceDb: Math.min(-8, Math.max(-40, micDb)) } : {}),
+    };
   }
 
   /**
@@ -7973,6 +8145,8 @@ export const inject = {
   sessionRotation: { required: false },
   // 声纹锁（可选）：前台实时门控在 feedCerebellum 喂 O5 前逐片问它；缺席 / 不在门控时全放行。
   speakerLock: { required: false },
+  // 输入降噪（可选）：feedCerebellum 喂 O5 前把上行音频交它处理（频谱/神经网络/组合，失败 fail-open）；缺席时直通。
+  denoise: { required: false },
   // coding 前台（可选）：delegate_task 的 agent 参数可选值（实验开关）；缺席时工具面不变
   codingAgent: { required: false },
   // 桌宠「指令操作」模式（surface=cua，O5 freefall 路线）：act / find / check / say / draw 交给 ctx.cua 的 live 会话执行；缺席时 cua 会话照普通会话走

@@ -199,6 +199,7 @@ export const settings = {
     memory: '记忆中心',
     recording: '对话录音',
     rotation: '会话切换与记忆',
+    denoise: '输入降噪',
     /** wire 台账的人话短名（注册表 label 是「wire 台账」；术语留在括号里）。 */
     wireLedger: '通信记录（wire 台账）',
   },

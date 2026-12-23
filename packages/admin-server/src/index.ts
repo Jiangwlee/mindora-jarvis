@@ -36,6 +36,7 @@ import {
   type InteractionDuplex,
   type SearchEmbeddingGateway,
   type SpeakerLockGateway,
+  type DenoiseGateway,
   type VoiceLibraryGateway,
   type PhotoAlbumGateway,
   type ReadingCompanionGateway,
@@ -599,6 +600,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     createAsrGateway,
     createSearchEmbeddingGateway,
     createSpeakerLockGateway,
+    createDenoiseGateway,
     createVoiceLibraryGateway,
     createPhotoAlbumGateway,
     createReadingCompanionGateway,
@@ -660,6 +662,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
   const searchEmbeddingGateway: SearchEmbeddingGateway | undefined = createSearchEmbeddingGateway(app.ctx.search);
   // 声纹锁（插件未装载时网关缺席 → /speaker-lock 回 503、体检不出声纹锁项）
   const speakerLockGateway: SpeakerLockGateway | undefined = createSpeakerLockGateway(app.ctx.speakerLock);
+  // 输入降噪（GET /denoise/status + POST /denoise/process：试听页；缺省时路由回 503）
+  const denoiseCenter = (app.ctx as { denoise?: Parameters<typeof createDenoiseGateway>[0] }).denoise;
+  const denoiseGateway: DenoiseGateway | undefined = denoiseCenter !== undefined ? createDenoiseGateway(denoiseCenter) : undefined;
   // 音色库（插件未装载时网关缺席 → /voices 回 503、体检不查选用的音色文件）
   const voicesGateway: VoiceLibraryGateway | undefined = createVoiceLibraryGateway(app.ctx.voiceLibrary);
   // 照片（前台 take_photo 拍下的；插件未装载时网关缺席 → /photos 回 503）
@@ -773,6 +778,8 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
       ...(searchEmbeddingGateway !== undefined ? { searchEmbedding: searchEmbeddingGateway } : {}),
       // 声纹锁（GET /speaker-lock/status + 默认模型下载 / 删除：设置 › 对话 › 声纹锁 的模型卡）
       ...(speakerLockGateway !== undefined ? { speakerLock: speakerLockGateway } : {}),
+      // 输入降噪（GET /denoise/status + POST /denoise/process：设置/试听测试页）
+      ...(denoiseGateway !== undefined ? { denoise: denoiseGateway } : {}),
       // 音色库（GET/POST/PATCH/DELETE /voices + 试听：设置 › 音色、开始页「音色」）
       ...(voicesGateway !== undefined ? { voices: voicesGateway } : {}),
       // 照片（GET /photos 列表 / 图片、DELETE：对话流内联与成果页）

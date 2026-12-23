@@ -3,11 +3,13 @@
  * - 主次分明：常用的留在外面；次要的画面来源（共享屏幕、屏幕 + 摄像头）收进「⋯」更多（voiceBarMoreItems）——
  *   它们开着时「⋯」按钮高亮，状态不藏；模型没就绪时整组不可用（与外面的控件同一道闸 voiceControlsReady）；
  * - 音频设备按钮（components/audio）：会话中换麦克风不断会话、上行不断流；外放回声风险时带警示小圆点；
+ * - 降噪快捷（QuickDenoiseButton）与音频注入（AudioInjectButton）：输入降噪就地开关（配置中心 denoise 面）与
+ *   音频合集手动注入（管理合集不受会话状态影响，注入动作才看 modelReady）；
  * - 上方是 unit 时间轴（默认可见：单行脉搏条 / 五轨，小箭头切换，可拖高）；左侧「最近 60 秒 · 每格一个 unit」是说明入口，
  *   悬停 / 聚焦看「拍」的释义，单行形态下连同泳道图例（五轨形态图例常驻在轨下）。
  */
 import { useEffect, useRef, useState } from 'react';
-import { AudioMutedOutlined, AudioOutlined, CloseOutlined, DesktopOutlined, DownOutlined, InfoCircleOutlined, MoreOutlined, SendOutlined, StopOutlined, UpOutlined, VideoCameraOutlined } from '@ant-design/icons';
+import { AudioMutedOutlined, AudioOutlined, CloseOutlined, DesktopOutlined, DownOutlined, InfoCircleOutlined, MoreOutlined, PlaySquareOutlined, SendOutlined, StopOutlined, UpOutlined, VideoCameraOutlined } from '@ant-design/icons';
 import { Button, Dropdown, Input, Tooltip, Typography, type MenuProps } from 'antd';
 import { useInteractionSessionStore } from '../../store/interactionSession';
 import { voiceControlsReady } from '../../store/voiceLink';
@@ -20,6 +22,8 @@ import { VuMeter } from '../VuMeter';
 import { AudioDeviceButton } from '../audio/AudioDeviceButton';
 import { ScreenCameraIcon } from '../video/ScreenCameraIcon';
 import { ImageUploadButton } from './ImageUploadButton';
+import { AudioInjectDrawer } from './AudioInjectPanel';
+import { QuickDenoiseButton } from './QuickDenoiseButton';
 import { useGlass } from '../../theme/appearance';
 import { useMessages, type Messages } from '../../i18n/messages';
 import { ACCENT, BG_CONTAINER, BORDER_SUBTLE, FONT_UTILITY, LANE_LABELS, TEXT_SECONDARY } from '../../theme/tokens';
@@ -38,7 +42,9 @@ export function voiceBarMoreItems(input: { modelReady: boolean; videoSource: str
 }
 
 export function VoiceBar({ onEndSession, textChannel }: { onEndSession(): void; textChannel: boolean }) {
-  const t = useMessages().chat.voiceBar;
+  const m = useMessages();
+  const t = m.chat.voiceBar;
+  const injectWords = m.denoise.inject;
   const status = useInteractionSessionStore((state) => state.status);
   const inputPaused = useInteractionSessionStore((state) => state.session?.switching === true || state.session?.active === false);
   // 语音模型侧还在排队 / 建会话（init 预填 system：实测十几到二十几秒）；老服务端 / gpt-live 不报这项时按就绪处理
@@ -71,6 +77,7 @@ export function VoiceBar({ onEndSession, textChannel }: { onEndSession(): void; 
     onDoubleClick: () => setLayout('timelineHeight', TIMELINE_HEIGHT.initial),
   });
   const [draft, setDraft] = useState('');
+  const [injectOpen, setInjectOpen] = useState(false);
   const connected = status === 'connected' && !inputPaused;
   /**
    * 能不能开口 / 动手：连上**且**模型侧已就绪。没就绪时语音栏除「结束会话」外全禁——
@@ -109,6 +116,7 @@ export function VoiceBar({ onEndSession, textChannel }: { onEndSession(): void; 
   const onMore = (key: string): void => {
     if (key === 'screen') void (videoSource === 'screen' ? closeVideo() : openScreen());
     else if (key === 'screenCamera') void (videoSource === 'screen_camera' ? closeVideo() : openScreenWithCamera());
+    else if (key === 'inject') setInjectOpen(true);
   };
   // 收进菜单的画面来源正开着：「⋯」高亮，开着什么一眼可见（停止也在同一个菜单里）
   const moreActive = videoSource === 'screen' || videoSource === 'screen_camera';
@@ -155,7 +163,7 @@ export function VoiceBar({ onEndSession, textChannel }: { onEndSession(): void; 
           </div>
         )}
       </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 24px 14px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', rowGap: 6, padding: '4px 24px 14px' }}>
         <VuMeter level={micLevel} muted={muted && modelReady} width={44} height={18} mutedCaption={null} restMarks />
         <Tooltip title={muted ? t.unmute : t.muteTooltip}>
           <Button
@@ -171,6 +179,7 @@ export function VoiceBar({ onEndSession, textChannel }: { onEndSession(): void; 
           </Button>
         </Tooltip>
         <AudioDeviceButton variant="voicebar" />
+        <QuickDenoiseButton />
         <Dropdown
           disabled={!modelReady}
           menu={{
@@ -200,11 +209,19 @@ export function VoiceBar({ onEndSession, textChannel }: { onEndSession(): void; 
           onChange={(event) => setDraft(event.target.value)}
           onPressEnter={submitText}
           suffix={<SendOutlined style={{ color: TEXT_SECONDARY, cursor: 'pointer' }} onClick={submitText} />}
-          style={{ flex: 1, minWidth: 120 }}
+          style={{ flex: 1, minWidth: 140 }}
           aria-label={t.textInput}
         />
         <ImageUploadButton disabled={!modelReady} />
-        <Dropdown trigger={['click']} placement="topRight" disabled={!modelReady} menu={{ items: moreItems, onClick: ({ key }) => onMore(key) }}>
+        <Dropdown
+          trigger={['click']}
+          placement="topRight"
+          disabled={!modelReady}
+          menu={{
+            items: [...moreItems, { type: 'divider' as const }, { key: 'inject', icon: <PlaySquareOutlined />, label: injectWords.button, disabled: !modelReady }],
+            onClick: ({ key }) => onMore(key),
+          }}
+        >
           <Tooltip title={t.more}>
             <Button
               className="cpm-voicebar-more"
@@ -221,6 +238,7 @@ export function VoiceBar({ onEndSession, textChannel }: { onEndSession(): void; 
           {t.endSession}
         </Button>
       </div>
+      <AudioInjectDrawer open={injectOpen} onClose={() => setInjectOpen(false)} modelReady={modelReady} sessionActive={connected} />
     </div>
   );
 }
