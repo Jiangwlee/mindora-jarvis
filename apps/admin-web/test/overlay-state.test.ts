@@ -309,6 +309,18 @@ describe('presence 事件', () => {
 // ─── cursor ──────────────────────────────────────────────────
 
 describe('cursor 事件', () => {
+  it('Nova starts at the first real target and keeps fast steps and keycaps local to the display', () => {
+    let state = applyOverlayEvent(createOverlayState(), { type: 'cua.overlay', kind: 'presence', style: 'nova', on: true, ts: 0 }, 0, LAYOUT);
+    expect(state.cursor).toBeNull();
+    state = applyOverlayEvent(state, cursorEvent({mode: 'click', x: 260, y: 240}), 100, LAYOUT);
+    expect(state.cursor).toMatchObject({ duration: 0, to: { x: 60, y: 140 } });
+    state = applyOverlayEvent(state, cursorEvent({mode: 'click', x: 330, y: 250}), 220, LAYOUT);
+    expect(state.cursor!.duration).toBeLessThan(120);
+    state = applyOverlayEvent(state, { type: 'cua.overlay', kind: 'keycap', keys: ['⌘','K'], x: 500, y: 180, ts: 1 }, 320, LAYOUT);
+    expect(state.keycap).toMatchObject({x: 300, y: 80});
+    expect(pruneExpired(state, 1500).keycap).toBeUndefined();
+    expect(applyOverlayEvent(state, presenceEvent(false), 321, LAYOUT).keycap).toBeUndefined();
+  });
   it('从停靠点沿贝塞尔飞到本地目标；duration/control/mode/label', () => {
     let state = applyOverlayEvent(createOverlayState(0), presenceEvent(true), 0, LAYOUT);
     state = applyOverlayEvent(state, cursorEvent({ mode: 'click', x: 260, y: 140, label: '点击按钮' }), 1000, LAYOUT);
@@ -710,6 +722,9 @@ describe('WS 通道（overlaySocket.ts）', () => {
     expect(CUA_OVERLAY_WS_PATH).toBe(protocol.CUA_OVERLAY_WS_PATH);
     expect(protocol.cuaOverlayClientMessageSchema.safeParse(JSON.parse(OVERLAY_READY_MESSAGE)).success).toBe(true);
     const samples: unknown[] = [
+      { type: 'cua.overlay', kind: 'presence', style: 'nova', on: true, ts: 1 },
+      { type: 'cua.overlay', kind: 'keycap', keys: ['⌘','⇧','P'], x: 220, y: 140, ts: 2 },
+      { type: 'cua.overlay', kind: 'ring', id: 'win', x: -600, y: 15, w: 400, h: 300, tone: 'window', ts: 3 },
       { type: 'cua.overlay', kind: 'clear', ts: 1 },
       { type: 'cua.overlay', kind: 'presence', on: true, state: 'working', label: '执行中', ts: 2 },
       { type: 'cua.overlay', kind: 'cursor', mode: 'drag', x: 1, y: 2, x2: 3, y2: 4, label: '拖动', ts: 3, extra: 'x' },

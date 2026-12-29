@@ -1,6 +1,18 @@
 {
-  "$comment": "内置角色包清单（展示顺序）。公开版只带自研的 orb：Live2D 官方运行时与官方角色素材的许可不允许随本仓再分发，需要 Live2D 角色请自备，见 docs/pet-live2d.md；手工维护，加角色时同步追加。",
+  "$comment": "内置角色包清单（展示顺序）。公开版只带自研的 Nova 和 Orb：Live2D 官方运行时与官方角色素材的许可不允许随本仓再分发，需要 Live2D 角色请自备，见 docs/pet-live2d.md；手工维护，加角色时同步追加。",
   "roles": [
+    {
+      "id": "nova",
+      "name": "星球 Nova",
+      "version": "1.0.0",
+      "default": true,
+      "author": "CPM-o Desktop",
+      "renderer": "orb",
+      "orbArt": "nova",
+      "theme": {
+        "accent": "#7674ff"
+      }
+    },
     {
       "id": "orb",
       "name": "灵动圆球 Orb",

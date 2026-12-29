@@ -1,9 +1,9 @@
 /**
  * 桌宠「只操作电脑」模式（pet.mode='cua'）的 React 粘合（逻辑在 cua.ts）：
  * - start：先查 /cua/status，开不起来就把原因放进 notice（不开麦克风）；能开就按 cua.route 走——
- *   asr = 本页一条 CuaAudioLink（/ws/cua）；o5 = 本页交互会话（startSession surface='cua'，不静音、开工具调用、带视频，
+ *   livepilot = 纯音频交互会话 + 后台执行；asr = 本页一条 CuaAudioLink（/ws/cua）；o5 = 本页交互会话（startSession surface='cua'，不静音、开工具调用、带视频，
  *   走 MiniCPM-o 5.5 控制 / Freefall：MiniCPM-o 5.5 实时听 + 看屏幕，直接调 act / find / check / say / draw 工具；工具由 core 本地执行）；
- * - 两条路线的 cua.event 过同一个 reduceCuaEvent（o5 路线经 store 的 subscribeCuaEvents）；
+ * - 三条路线的 cua.event 过同一个 reduceCuaEvent（o5 路线经 store 的 subscribeCuaEvents）；
  * - stop：asr 关通道（服务端取消在执行的指令）；o5 结束本页会话；查可用性途中点停 = 作废这次开始；
  * - 指令告一段落（done / error / ask 且没有在跑的步骤）后 bubbleSeconds 秒收起气泡；模式关掉（切回 duplex）/ 卸载即结束。
  * duplex 模式下这里什么都不做（enabled=false 时不开任何通道，也不碰语音对话会话）。
@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CuaRoute } from '@cpmo/protocol';
 import { useMessages } from '../i18n/messages';
-import { subscribeCuaEvents, useInteractionSessionStore } from '../store/interactionSession';
+import { readSessionMicLevel, subscribeCuaEvents, useInteractionSessionStore } from '../store/interactionSession';
 import {
   CuaAudioLink,
   EMPTY_CUA_VIEW,
@@ -26,6 +26,7 @@ import {
   type CuaView,
 } from './cua';
 import { endSession, startSession } from './session';
+import { apiPost } from '../api/http';
 
 /** 不可用原因 / 通道异常结束的提示最少停留多久。 */
 const NOTICE_MIN_MS = 6_000;
@@ -42,9 +43,11 @@ export interface CuaModeState {
   /** 本次（或上一次）开始走的路线。 */
   route: CuaRoute | undefined;
   view: CuaView;
+  readInput(): number;
   /** 开不起来的原因 / 通道异常结束的原因（null = 没有）。 */
   notice: string | null;
   dismissNotice(): void;
+  selectMic(deviceId: string | undefined): Promise<void>;
   start(): void;
   stop(): void;
   /** 取消正在执行的指令（asr 路线；o5 路线没有单独的取消，等同 stop）。 */
@@ -72,13 +75,31 @@ export function useCuaMode({ enabled, bubbleSeconds }: UseCuaModeOptions): CuaMo
   // o5 路线的阶段跟着本页会话 store 走
   const storeStatus = useInteractionSessionStore((state) => state.status);
   const sessionActive = useInteractionSessionStore((state) => state.session?.active === true);
+  const backendPhase = useInteractionSessionStore((state) => state.session?.backendPhase);
+  // One short-lived standby. Only a new pointer entry can rearm it after a long idle.
+  useEffect(() => {
+    if (!enabled || storeStatus !== 'idle') return;
+    let lastRequest = -Infinity;
+    const prepare = () => {
+      if (performance.now() - lastRequest < 60_000) return;
+      lastRequest = performance.now();
+      void apiPost('/cua/prepare', { enabled: true }).catch(() => {});
+    };
+    const timer = window.setTimeout(prepare, 300);
+    document.documentElement.addEventListener('pointerenter', prepare);
+    return () => {
+      window.clearTimeout(timer);
+      document.documentElement.removeEventListener('pointerenter', prepare);
+    };
+  }, [enabled, storeStatus]);
   useEffect(() => {
     if (storeStatus !== 'idle') setO5Pending(false);
+    else setView(current => current.question ? EMPTY_CUA_VIEW : current);
   }, [storeStatus]);
   let phase: CuaPhase = linkPhase;
-  if (route === 'o5' && linkPhase === 'off') {
+  if ((route === 'o5' || route === 'livepilot') && linkPhase === 'off') {
     if (storeStatus === 'idle') phase = o5Pending ? 'connecting' : 'off';
-    else phase = storeStatus === 'connected' && sessionActive ? 'listening' : 'connecting';
+    else phase = storeStatus === 'connected' && sessionActive && (route !== 'livepilot' || backendPhase === 'ready') ? 'listening' : 'connecting';
   }
 
   // o5 路线的事件随交互 WS 下发（只有本页持有 surface=cua 的会话时才会有）
@@ -94,7 +115,7 @@ export function useCuaMode({ enabled, bubbleSeconds }: UseCuaModeOptions): CuaMo
     link?.stop();
     setLinkPhase('off');
     setO5Pending(false);
-    if (routeRef.current === 'o5' && useInteractionSessionStore.getState().status !== 'idle') void endSession();
+    if ((routeRef.current === 'o5' || routeRef.current === 'livepilot') && useInteractionSessionStore.getState().status !== 'idle') void endSession();
   }, []);
 
   const start = useCallback(() => {
@@ -134,12 +155,12 @@ export function useCuaMode({ enabled, bubbleSeconds }: UseCuaModeOptions): CuaMo
       }
       routeRef.current = nextRoute;
       setRoute(nextRoute);
-      if (nextRoute === 'o5') {
+      if (nextRoute !== 'asr') {
         setLinkPhase('off');
         setO5Pending(true);
         // o5 路线（Freefall：O5 实时听 + 看屏幕直接控制）：这个模式没有口播，不静音（要听指令）、
         // 工具调用必须开（act / find / check / say / draw 由 core 插件在本地执行）、必须开视频（让 O5 看到屏幕）
-        await startSession({ surface: 'cua', muteOnConnect: false, fc: true, video: true });
+        await startSession({ surface: 'cua', muteOnConnect: false, fc: true, video: nextRoute === 'o5' });
         if (token === tokenRef.current) setO5Pending(false);
         // 连接途中点了停止（stop 时 store 可能还没离开 idle）：连上了就收掉
         else if (useInteractionSessionStore.getState().status !== 'idle') void endSession();
@@ -165,10 +186,18 @@ export function useCuaMode({ enabled, bubbleSeconds }: UseCuaModeOptions): CuaMo
     else stop();
   }, [stop]);
 
+  const readInput = useCallback(() => routeRef.current === 'asr' ? linkRef.current?.readLevel() ?? 0 : readSessionMicLevel(), []);
+
   const sendText = useCallback((text: string): boolean => {
     if (linkRef.current !== null) return linkRef.current.text(text);
-    if (routeRef.current === 'o5' && useInteractionSessionStore.getState().status !== 'idle') return useInteractionSessionStore.getState().sendText(text);
+    if ((routeRef.current === 'o5' || routeRef.current === 'livepilot') && useInteractionSessionStore.getState().status !== 'idle') return useInteractionSessionStore.getState().sendText(text);
     return false;
+  }, []);
+
+  const selectMic = useCallback(async (deviceId: string | undefined) => {
+    // ASR 单独采集；LivePilot、o5、普通对话和待机偏好都走会话 store。
+    await linkRef.current?.switchMic(deviceId);
+    await useInteractionSessionStore.getState().setMicDevice(deviceId);
   }, []);
 
   const dismissNotice = useCallback(() => setNotice(null), []);
@@ -177,11 +206,12 @@ export function useCuaMode({ enabled, bubbleSeconds }: UseCuaModeOptions): CuaMo
   useEffect(() => {
     if (!enabled) return undefined;
     return () => {
+      void apiPost('/cua/prepare', { enabled: false }).catch(() => {});
       const link = linkRef.current;
       linkRef.current = null;
       link?.stop();
       tokenRef.current += 1;
-      if (routeRef.current === 'o5' && useInteractionSessionStore.getState().status !== 'idle') void endSession();
+      if ((routeRef.current === 'o5' || routeRef.current === 'livepilot') && useInteractionSessionStore.getState().status !== 'idle') void endSession();
       routeRef.current = undefined;
       setLinkPhase('off');
       setO5Pending(false);
@@ -204,5 +234,5 @@ export function useCuaMode({ enabled, bubbleSeconds }: UseCuaModeOptions): CuaMo
     return () => window.clearTimeout(timer);
   }, [notice, bubbleSeconds]);
 
-  return { phase, route, view, notice, dismissNotice, start, stop, cancel, sendText };
+  return { phase, route, view, readInput, notice, dismissNotice, selectMic, start, stop, cancel, sendText };
 }

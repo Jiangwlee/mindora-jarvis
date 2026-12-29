@@ -63,6 +63,7 @@ import {
   cuaPetStatus,
   cuaSocketUrl,
   cuaStartBlocker,
+  cuaMissingPermissions,
   cuaDoneText,
   cuaViewSettled,
   currentCuaLocale,
@@ -78,7 +79,7 @@ import { useLocaleStore } from '../src/i18n/locale';
 import { buildPetMenu, createPetShell, type PetMenuArgs, type PetMenuItem } from '../src/pet/shell';
 import type { PetStatusView } from '../src/pet/status';
 import type { WakeMic } from '../src/pet/wake';
-import { subscribeCuaEvents, useInteractionSessionStore } from '../src/store/interactionSession';
+import { sendCuaAnswer, subscribeCuaEvents, useInteractionSessionStore } from '../src/store/interactionSession';
 
 // ─── 契约常量 ────────────────────────────────────────────────
 
@@ -118,6 +119,16 @@ describe('可用性', () => {
     expect(parseCuaStatus(null)).toEqual({ enabled: false, route: 'asr', helper: false, accessibility: null, llmConfigured: false, asrReady: false });
   });
 
+  it('LivePilot 自动截图缺录屏时只用 AX；强制截图、直控或缺 AX 仍须授权', () => {
+    const live = parseCuaStatus({ ...READY, route: 'livepilot', screenshot: 'auto', asrReady: false,
+      permissions: { accessibility: true, screen_recording: false } });
+    expect(cuaMissingPermissions(live)).toEqual([]);
+    expect(cuaStartBlocker(live)).toBeUndefined();
+    expect(cuaStartBlocker({ ...live, screenshot: 'always' })).toMatch(/屏幕录制/);
+    expect(cuaStartBlocker({ ...live, route: 'o5' })).toMatch(/屏幕录制/);
+    expect(cuaStartBlocker(parseCuaStatus({ ...live, permissions: { accessibility: false, screen_recording: false } }))).toMatch(/辅助功能/);
+  });
+
   it('cuaStartBlocker：逐项挡开始，优先用服务端原因', () => {
     expect(cuaStartBlocker(READY)).toBeUndefined();
     expect(cuaStartBlocker({ ...READY, enabled: false })).toMatch(/没有开启/);
@@ -125,6 +136,11 @@ describe('可用性', () => {
     expect(cuaStartBlocker({ ...READY, asrReady: false, reason: '本机语音模型缺失' })).toBe('本机语音模型缺失');
     // o5 路线不用本机语音模型
     expect(cuaStartBlocker({ ...READY, route: 'o5', asrReady: false })).toBeUndefined();
+    const live = parseCuaStatus({ ...READY, route: 'livepilot', asrReady: false });
+    expect(live.route).toBe('livepilot');
+    expect(cuaStartBlocker(live)).toBeUndefined();
+    expect(cuaStartBlocker(parseCuaStatus({ ...live, screenshot: 'off', permissions: { accessibility: true, screen_recording: false } }))).toBeUndefined();
+    expect(parseCuaFrame(JSON.stringify({ type: 'cua.event', kind: 'ready', route: 'livepilot', ts: 1 }))?.route).toBe('livepilot');
     expect(cuaStartBlocker({ ...READY, accessibility: false })).toMatch(/辅助功能/);
     expect(cuaStartBlocker({ ...READY, helper: false, reason: '找不到辅助进程' })).toBe('找不到辅助进程');
     // 辅助进程还没拉起过、也没报错：不挡（服务端执行时会拉起）
@@ -206,6 +222,20 @@ describe('reduceCuaEvent', () => {
     expect(view).toEqual({ ...EMPTY_CUA_VIEW, hearing: true });
   });
 
+  it('keeps resumable asks through speech and unrelated receipts until this question is resolved', () => {
+    const questionId = '55556c58-55e3-482d-a120-458b667b7777';
+    const frame = ev('ask', { route: 'livepilot', commandId: 'c1', questionId, message: '选哪个？', options: ['甲', '乙'] });
+    expect(protocol.interactionServerMessageSchema.parse(frame)).toEqual(frame);
+    const view = reduceCuaEvent(EMPTY_CUA_VIEW, parseCuaFrame(JSON.stringify(frame))!);
+    expect(view.question).toEqual({ id: questionId, message: '选哪个？', options: ['甲', '乙'] });
+    expect(cuaViewSettled(view)).toBe(false);
+    expect(reduceCuaEvent(view, ev('speech_start'))).toBe(view);
+    expect(reduceCuaEvent(view, ev('done', { commandId: 'c2' }))).toBe(view);
+    expect(reduceCuaEvent(view, ev('planning', { questionId: 'other' }))).toBe(view);
+    expect(reduceCuaEvent(view, ev('planning', { questionId })).question).toBeUndefined();
+    expect(reduceCuaEvent(view, ev('done', { questionId })).ask).toBeUndefined();
+    expect(reduceCuaEvent(view, ev('error')).question).toBeUndefined();
+  });
   it('换了指令 id 的事件从新视图开始；ask / error 告一段落', () => {
     const first = run([ev('command', { commandId: 'c1', text: 'A' }), ev('action', { commandId: 'c1', step: 1, status: 'done', label: 'a' })]);
     const second = reduceCuaEvent(first, ev('action', { commandId: 'c2', step: 1, status: 'running', label: 'b' }));
@@ -218,6 +248,17 @@ describe('reduceCuaEvent', () => {
     expect(failed.error).toBe('辅助进程不可用');
     expect(cuaCaption(failed)).toBe('辅助进程不可用');
     expect(reduceCuaEvent(first, ev('ready'))).toBe(first);
+  });
+
+  it('LivePilot 步骤间保持执行表情，问答和结束时退出；o5 不按单任务保持', () => {
+    const view = run([ev('action', { route: 'livepilot', action: 'click', status: 'done' })]);
+    expect(cuaPetStatus('listening', view).status).toBe('tool');
+    expect(cuaPetStatus('listening', reduceCuaEvent(view, ev('speech_start'))).status).toBe('tool');
+    for (const kind of ['ask', 'done', 'error'] as const) {
+      expect(cuaPetStatus('listening', reduceCuaEvent(view, ev(kind))).status).not.toBe('tool');
+    }
+    const o5 = run([ev('action', { route: 'o5', action: 'click', status: 'done' })]);
+    expect(cuaPetStatus('listening', o5).status).toBe('listening');
   });
 
   it('o5 live：同一会话级 commandId 下多步累积、say 显示、done 后收尾', () => {
@@ -313,6 +354,8 @@ class FakeSocket implements CuaSocket {
 }
 
 class FakeMic implements WakeMic {
+  level = 0;
+  readLevel(): number { return this.level; }
   closed = false;
   constructor(readonly emit: (pcm16: Int16Array) => void) {}
   close(): void {
@@ -344,6 +387,62 @@ function linkRig(mic: { reject?: unknown } = {}) {
 const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 describe('CuaAudioLink', () => {
+  it('声纹只读取当前 ASR 输入，换麦和断开后不残留旧电平', async () => {
+    const { link, mics, socket } = linkRig();
+    link.start();
+    await flush();
+    mics[0]!.level = .3;
+    expect(link.readLevel()).toBe(0);
+    socket.accept();
+    expect(link.readLevel()).toBe(.3);
+    await link.switchMic('other');
+    expect(link.readLevel()).toBe(0);
+    mics[1]!.level = .6;
+    expect(link.readLevel()).toBe(.6);
+    link.stop();
+    expect(link.readLevel()).toBe(0);
+  });
+
+  it('ASR 换麦不重连，只发送新流，打开失败保留当前设备', async () => {
+    const socket = new FakeSocket();
+    const mics: FakeMic[] = [];
+    const ids: Array<string | undefined> = [];
+    const link = new CuaAudioLink({
+      onEvent: vi.fn(), onPhase: vi.fn(), createSocket: () => socket, deviceId: () => 'usb',
+      openMic: async (onChunk, id) => {
+        ids.push(id);
+        if (id === 'busy') throw Error('busy');
+        const mic = new FakeMic(onChunk);
+        mics.push(mic);
+        return mic;
+      },
+    });
+    link.start();
+    socket.accept();
+    await flush();
+    await link.switchMic(undefined);
+    expect(mics[0]!.closed).toBe(true);
+    await expect(link.switchMic('busy')).rejects.toThrow('busy');
+    expect(mics[1]!.closed).toBe(false);
+    expect(ids).toEqual(['usb', undefined, 'busy']);
+    mics[0]!.emit(new Int16Array([1]));
+    mics[1]!.emit(new Int16Array([2]));
+    expect(socket.binary).toEqual([[2, 0]]);
+    expect(socket.closed).toBe(false);
+    link.stop();
+  });
+
+  it('切换尚未完成时停止，两路麦克风都要释放', async () => {
+    const rig = linkRig();
+    rig.link.start();
+    rig.socket.accept();
+    await flush();
+    const switching = rig.link.switchMic('usb');
+    rig.link.stop();
+    await switching;
+    expect(rig.mics.map(mic => mic.closed)).toEqual([true, true]);
+  });
+
   it('连接与麦克风并行起；都好了才算在听；开了才发 PCM；下行帧回调', async () => {
     const rig = linkRig();
     rig.link.start();
@@ -541,6 +640,19 @@ describe('store：surface=cua 的会话', () => {
   });
   afterEach(() => {
     useInteractionSessionStore.getState().disconnect();
+  });
+
+  it('uses the dedicated answer frame and rejects forged option text', async () => {
+    await useInteractionSessionStore.getState().connect({ muteOnConnect: false, video: false, fc: true, surface: 'cua' });
+    const socket = FakeWebSocket.instances.at(-1)!;
+    socket.accept();
+    const questionId = '55556c58-55e3-482d-a120-458b667b7777';
+    const reply = { kind: 'option', index: 1 } as const;
+    expect(sendCuaAnswer(questionId, reply)).toBe(true);
+    const answer = { type: 'cua.answer', questionId, reply };
+    expect(protocol.interactionClientMessageSchema.parse(socket.sent.at(-1))).toEqual(answer);
+    expect(protocol.interactionClientMessageSchema.safeParse({ ...answer, reply: { ...reply, text: '确认' } }).success).toBe(false);
+    expect(protocol.interactionClientMessageSchema.safeParse({ ...answer, reply: { kind: 'text', text: '  ' } }).success).toBe(false);
   });
 
   it('session.start.options.surface=cua（过协议校验）；下行 cua.event 交给订阅者、不进转写；退订后不再收', async () => {

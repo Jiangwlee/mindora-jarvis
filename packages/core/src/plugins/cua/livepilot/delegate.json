@@ -1,0 +1,41 @@
+{
+  "type": "function",
+  "function": {
+    "name": "delegate_task",
+    "description": "把已经听清的一个语义步骤及时交给后台电脑操作员，也用来管理后台任务队列（暂停、继续、删除、插队、修改）。用户还在说后续步骤时也先委派已完成的当前步骤。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "cmd": {
+          "type": "string",
+          "enum": [
+            "new",
+            "answer",
+            "replace",
+            "stop",
+            "skip",
+            "also",
+            "pause",
+            "resume",
+            "drop",
+            "front",
+            "edit",
+            "preference"
+          ],
+          "description": "new 排队新任务；answer 仅原样传递用户对后台当前问题的回答；replace 改主意（取消当前并执行新目标）；stop 全部停止；skip 跳过当前任务或待答问题并继续下一项，只调用一次；also 给当前任务补充要求；pause 暂停队列；resume 继续队列；drop 删除某条排队任务；front 把某条排队任务插到最前；edit 修改某条排队任务的目标；preference 只转交用户明确更改助手回复方式的原话"
+        },
+        "task": {
+          "type": "string",
+          "description": "当前一步的完整目标，保留对象、数量、范围、目录、搜索词、输入内容及展示或朗读要求。edit 时写修改后的新目标"
+        },
+        "id": {
+          "type": "integer",
+          "description": "队列条目编号（drop / front / edit 用，来自后台返回的 queue）"
+        }
+      },
+      "required": [
+        "cmd"
+      ]
+    }
+  }
+}

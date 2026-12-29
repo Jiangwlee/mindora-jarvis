@@ -307,6 +307,27 @@ describe('recording / ASR 回填与降级', () => {
     for (let i = 0; i < 8; i++) ctx.recording.feedUserAudio(sessionId, silenceChunk());
   };
 
+  it('LivePilot 录音只存音频，不预热、流式识别或回填，普通会话仍可转写', async () => {
+    const { ctx } = await createHarness({ asr: {} });
+    const warm = vi.spyOn(ctx.asr, 'noteSessionActive').mockImplementation(() => {});
+    const stream = vi.spyOn(ctx.asr, 'streamBegin').mockReturnValue(false);
+    const transcribe = vi.spyOn(ctx.asr, 'transcribe').mockResolvedValue('普通会话');
+    ctx.recording.disableTranscription('livepilot');
+    feedSegment(ctx, 'livepilot');
+    for (let i = 0; i < 6; i++) ctx.recording.feedUserAudio('livepilot', loudChunk());
+    ctx.recording.endSession('livepilot');
+    await tick();
+    expect(rowsOf(ctx, 'livepilot').map(row => row.text_source)).toEqual(['none', 'none']);
+    expect(warm).not.toHaveBeenCalled();
+    expect(stream).not.toHaveBeenCalled();
+    expect(transcribe).not.toHaveBeenCalled();
+    feedSegment(ctx, 'other');
+    await waitFor(() => rowsOf(ctx, 'other')[0]?.text_source === 'asr');
+    expect(warm).toHaveBeenCalledWith('other');
+    expect(stream).toHaveBeenCalledOnce();
+    expect(transcribe).toHaveBeenCalledOnce();
+  });
+
   it('asr 关掉（enabled=false）→ text_source 保持 none', async () => {
     const fetchStub = (async () => new Response(JSON.stringify({ text: '不该被调用' }))) as unknown as typeof fetch;
     const { ctx } = await createHarness({ asr: { fetchImpl: fetchStub } });

@@ -96,6 +96,19 @@ export function cleanDeviceLabel(label: string): string {
     .trim();
 }
 
+/** WebKit 的语音处理会把 BlackHole 的回送信号压成近乎静音。
+ * 仅匹配正在打开的设备；启动时 WebKit 可能还没公开名字，用同一 id 保存的名称。 */
+export function isBlackHoleInput(deviceId: string | undefined, state: {
+  micDevices: readonly AudioDeviceOption[];
+  micDeviceId: string | undefined;
+  micDeviceLabel: string | undefined;
+}): boolean {
+  if (!deviceId) return false;
+  const label = state.micDevices.find(d => d.deviceId === deviceId)?.label ||
+    (deviceId === state.micDeviceId ? state.micDeviceLabel : undefined);
+  return /^BlackHole\s+\d+ch$/i.test(cleanDeviceLabel(label ?? ''));
+}
+
 /** 选择 → 当前列表里的设备：先按 id，id 轮换了再按设备名认；都不在 = missing（设备没连）。 */
 export function resolvePreferredDevice(list: readonly AudioDeviceOption[], pref: AudioDevicePref | undefined): { device?: AudioDeviceOption; missing: boolean } {
   if (pref === undefined) return { missing: false };

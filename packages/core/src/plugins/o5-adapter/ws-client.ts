@@ -283,6 +283,7 @@ export class O5WsClient {
       throw new Error('语音模型未配置：o5-adapter.backendWsUrl 为空');
     }
     const { WebSocket } = await import('ws');
+    if (this.closed) throw new Error('连接已取消');
     const ws = new WebSocket(this.url, {
       headers: this.headers,
       // 自签/内网 CA 的 wss 端点（仅实验环境；配置项 o5-adapter.tlsInsecureSkipVerify）

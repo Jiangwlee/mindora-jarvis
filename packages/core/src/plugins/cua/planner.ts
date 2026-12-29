@@ -558,6 +558,7 @@ export class CuaPlanStream {
     private readonly config: CuaPlannerConfig,
     readonly input: CuaPlanInput,
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly requestBody?: Record<string, unknown>,
   ) {
     const locale = config.locale ?? 'zh';
     this.content = renderUserContent(input, locale);
@@ -708,7 +709,7 @@ export class CuaPlanStream {
     const flushCall = (key: number, force: boolean): CuaToolCall | null => {
       const acc = local.accum.get(key);
       if (acc === undefined || acc.emitted) return null;
-      if (acc.name === '') return null;
+      if (acc.name === '' || (!force && acc.rawArgs === '')) return null;
       let args: Record<string, unknown> | null = null;
       let invalid = false;
       try {
@@ -733,14 +734,19 @@ export class CuaPlanStream {
       return call;
     };
     try {
+      // LivePilot supplies an already encoded multimodal request, not input.screen.
+      const messages = this.requestBody?.messages;
+      const image = Array.isArray(messages)
+        ? messages.some(m => Array.isArray(m?.content) && m.content.some((part: { type?: string }) => part?.type === 'image_url'))
+        : this.input.screen?.screenshot !== undefined;
       cuaTrace(
         'plan_send',
-        `#${this.traceId}${index > 0 ? '+' : ''} image=${this.input.screen?.screenshot !== undefined} turns=${this.input.turns?.length ?? 0} append=${this.input.append?.length ?? 0}`,
+        `#${this.traceId}${index > 0 ? '+' : ''} image=${image} turns=${this.input.turns?.length ?? 0} append=${this.input.append?.length ?? 0}`,
       );
       const response = await this.fetchImpl(chatCompletionsUrl(this.config.endpoint), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.config.apiKey}` },
-        body: JSON.stringify(planBody(this.config, this.input, this.content, false)),
+        body: JSON.stringify(this.requestBody ?? planBody(this.config, this.input, this.content, false)),
         signal: own.signal,
       });
       cuaTrace('plan_headers', `#${this.traceId}${index > 0 ? '+' : ''}`);
@@ -827,7 +833,7 @@ export class CuaPlanStream {
       const first = calls[0];
       this.timing.firstToolMs = this.elapsed();
       this.timing.firstStepMs = this.timing.firstToolMs;
-      cuaTrace('plan_tool1', `#${this.traceId} ${first?.name ?? '?'} ${(first?.rawArgs ?? '').slice(0, 120)}`);
+      cuaTrace('plan_tool1', `#${this.traceId} ${first?.name ?? '?'} ${this.requestBody ? '' : (first?.rawArgs ?? '').slice(0, 120)}`);
     }
     for (const call of calls) this.calls.push(call);
     this.wake();

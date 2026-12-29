@@ -354,6 +354,22 @@ describe('bindWakeArming + 会话 store', () => {
     useInteractionSessionStore.setState({ status: 'idle' });
   });
 
+  it('待机时切换设备会释放旧的唤醒麦克风并重新武装；会话中不抢麦', async () => {
+    const r = rig();
+    const store = useInteractionSessionStore;
+    const unbind = bindWakeArming(r.listener, { enabled: true, petVisible: true, liveActive: false }, store);
+    r.lastSocket().serverSend(READY);
+    await flush();
+    store.setState({ micDeviceId: 'usb' });
+    expect(r.mics[0]?.closed).toBe(true);
+    expect(r.sockets).toHaveLength(2);
+    store.setState({ status: 'connected' });
+    store.setState({ micDeviceId: undefined });
+    expect(r.sockets).toHaveLength(2);
+    unbind();
+    r.listener.disarm();
+  });
+
   it('会话开始（status 离开 idle）的同一拍就放掉麦克风；回到 idle 重新武装；退订后不再跟', async () => {
     const r = rig();
     const unbind = bindWakeArming(r.listener, { enabled: true, petVisible: true, liveActive: false }, useInteractionSessionStore);

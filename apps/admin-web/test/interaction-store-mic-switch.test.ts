@@ -11,6 +11,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 interface FakeCapture {
+  raw: boolean;
   deviceId: string | undefined;
   label: string;
   closed: boolean;
@@ -23,6 +24,7 @@ interface FakeCapture {
 }
 
 const fake = vi.hoisted(() => ({
+  onStorage: null as null | ((event: { key: string }) => void),
   captures: [] as FakeCapture[],
   failNext: null as null | { name: string; message: string },
   sinks: [] as string[],
@@ -39,7 +41,7 @@ vi.mock('../src/utils/audio', async (importOriginal) => {
   return {
     ...actual,
     sinkSelectionSupported: () => true,
-    createMicCapture: async (onChunk: (pcm16: Int16Array) => void, options: { deviceId?: string; onEnded?: () => void } = {}) => {
+    createMicCapture: async (onChunk: (pcm16: Int16Array) => void, options: { deviceId?: string; raw?: boolean; onEnded?: () => void } = {}) => {
       if (fake.failNext !== null) {
         const error = Object.assign(new Error(fake.failNext.message), { name: fake.failNext.name });
         fake.failNext = null;
@@ -48,6 +50,7 @@ vi.mock('../src/utils/audio', async (importOriginal) => {
       const known = fake.devices.find((item) => item.kind === 'audioinput' && item.deviceId === options.deviceId);
       if (options.deviceId !== undefined && known === undefined) throw Object.assign(new Error('no such device'), { name: 'OverconstrainedError' });
       const capture: FakeCapture = {
+        raw: options.raw === true,
         deviceId: options.deviceId ?? 'mic-builtin',
         label: known?.label ?? fake.defaultLabel,
         closed: false,
@@ -159,7 +162,9 @@ beforeAll(async () => {
       setItem: (key: string, value: string) => void storage.set(key, value),
       removeItem: (key: string) => void storage.delete(key),
     },
-    addEventListener: () => undefined,
+    addEventListener: (type: string, fn: (event: { key: string }) => void) => {
+      if (type === 'storage') fake.onStorage = fn;
+    },
     removeEventListener: () => undefined,
     setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
     clearInterval: (id: ReturnType<typeof setInterval>) => clearInterval(id),
@@ -192,6 +197,16 @@ describe('会话中的麦克风设备', () => {
     expect(store.getState().micDeviceId).toBe('mic-usb');
     await store.getState().connect({ muteOnConnect: false, video: false });
     FakeSocket.last?.onopen?.();
+    pushChunk(100);
+    expect(chunks()).toHaveLength(0);
+    FakeSocket.last?.onmessage?.({ data: JSON.stringify({
+      type: 'session.state', active: true, sessionId: 'switch-test', backendPhase: 'preparing', audioInputPaused: true,
+    }) });
+    pushChunk(101);
+    expect(chunks()).toHaveLength(0);
+    FakeSocket.last?.onmessage?.({ data: JSON.stringify({
+      type: 'session.state', active: true, sessionId: 'switch-test', backendPhase: 'ready',
+    }) });
     expect(fake.captures.map((capture) => capture.deviceId)).toEqual(['mic-usb']);
     expect(store.getState().micActive).toEqual({ label: 'USB Headset', deviceId: 'mic-usb', chosen: true });
     await vi.advanceTimersByTimeAsync(0);
@@ -286,6 +301,18 @@ describe('会话中的麦克风设备', () => {
     expect(store.getState().status).toBe('connected');
   });
 
+  it('会话内切换 BlackHole 用裸采集，切回真实设备恢复默认处理', async () => {
+    fake.devices.push({ kind: 'audioinput', deviceId: 'loop', label: 'BlackHole 2ch', groupId: 'loop' });
+    await store.getState().refreshAudioDevices();
+    await store.getState().setMicDevice('loop');
+    expect(live()).toMatchObject({ deviceId: 'loop', raw: true });
+    await store.getState().setMicDevice('mic-builtin');
+    expect(live()).toMatchObject({ deviceId: 'mic-builtin', raw: false });
+    await store.getState().setMicDevice(undefined);
+    expect(live().raw).toBe(false);
+    expect(store.getState().status).toBe('connected');
+  });
+
   it('输出设备：支持 setSinkId 时播放跟着换，选回跟随系统即恢复默认', async () => {
     fake.sinks.length = 0;
     store.getState().setSpeakerDevice('spk-builtin');
@@ -367,5 +394,18 @@ describe('会话中的麦克风设备', () => {
     const count = FakeSocket.last?.sent.length ?? 0;
     await vi.advanceTimersByTimeAsync(3_000);
     expect(FakeSocket.last?.sent.length).toBe(count);
+  });
+
+  it('待机时另一窗口选麦和恢复系统默认都同步，但不启动录音', () => {
+    const key = 'cpm-admin.audio-devices';
+    const count = fake.captures.length;
+    window.localStorage.setItem(key, JSON.stringify({ v: 1, input: { deviceId: 'remote', label: 'External' } }));
+    fake.onStorage!({ key });
+    expect(store.getState().micDeviceId).toBe('remote');
+    expect(store.getState().micDeviceLabel).toBe('External');
+    window.localStorage.removeItem(key);
+    fake.onStorage!({ key });
+    expect(store.getState().micDeviceId).toBeUndefined();
+    expect(fake.captures).toHaveLength(count);
   });
 });

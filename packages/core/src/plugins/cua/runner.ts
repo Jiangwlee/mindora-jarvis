@@ -8,11 +8,12 @@
  * 输入后按回车要求先看到新画面（no_fresh_frame）；check 要求动作后的新画面（否则 no_fresh_frame）。
  */
 import { randomUUID } from 'node:crypto';
-import type { CuaCommandResult, CuaCursorMode, CuaEvent, CuaOverlayEvent, CuaOverlayState, CuaRoute } from '@cpmo/protocol';
+import type { CuaAnswerMessage, CuaCommandResult, CuaCursorMode, CuaEvent, CuaOverlayEvent, CuaOverlayState, CuaRoute } from '@cpmo/protocol';
 import type { CuaConversation, CuaTurn } from './conversation';
 import { lineVerb, parseLine, POINTER_VERBS, REF_VERBS, type LineCommand } from './commands';
 import { DrawBudget, GRID, NORM1000, gridToPx, type DrawArgs, type DrawSpec } from './draw';
 import { normalizeAppName, validAppName } from './app-names';
+import { shortcutCaps } from './livepilot-overlay';
 import { Resolver, pxToGlobal, type Found } from './resolve';
 import {
   ACT_LINE_LIMIT,
@@ -164,7 +165,15 @@ export interface CuaLiveCallOutcome {
 
 /** 一条 live 会话（一条 MiniCPM-o 5.5 会话一个）：整个会话共用一个 commandId 与持久上下文（refs / stepNo / 屏幕…）。 */
 export interface CuaLiveSession {
+  readonly busy?: boolean;
+  readonly chatMuted?: boolean;
   readonly commandId: string;
+  answer?(message: CuaAnswerMessage): void;
+  speechStart?(): void;
+  speechEnd?(): void;
+  firstReminder?(audioMs: number, paused: boolean): void;
+  clauseBreak?(): void;
+  typedInput?(text: string): void;
   callTool(call: CuaLiveToolCall): Promise<CuaLiveCallOutcome>;
   close(): void;
 }
@@ -1571,9 +1580,18 @@ export class CuaRunner {
   // ─────────────────────────────── 辅助进程 ───────────────────────────────
 
   private async helper(ctx: RunContext, op: string, args: Record<string, unknown>, timeoutMs = 5_000): Promise<unknown> {
-    void ctx;
     const actuator = this.deps.actuator;
     if (actuator === undefined) throw new Error('helper_unavailable: 电脑操作辅助进程不可用');
+    const f = ctx.screen?.window?.frame;
+    if (f && /^(?:mouse|ui|key)\./.test(op)) {
+      ctx.overlay(overlayEvent({ kind: 'ring', tone: 'window', id: 'cua-window', x: f[0], y: f[1], w: f[2], h: f[3], ttlMs: 3000 }));
+    }
+    if (op === 'key.press' || op === 'key.type' || op === 'ui.set_value') {
+      const shot = ctx.shot;
+      const x = f ? f[0] + f[2] / 2 : shot ? shot.originX + shot.width * shot.scale / 2 : ctx.lastCursor?.x ?? 150;
+      const y = f ? f[1] + f[3] - 42 : shot ? shot.originY + shot.height * shot.scale - 90 : ctx.lastCursor?.y ?? 110;
+      ctx.overlay(overlayEvent({ kind: 'keycap', x, y, keys: shortcutCaps(op === 'key.press' ? args.keys : undefined) }));
+    }
     const response = await actuator.request(op, args, { timeoutMs, ...(this.deps.dryRun() ? { dry: true } : {}) });
     return response.result;
   }

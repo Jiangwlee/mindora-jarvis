@@ -1,7 +1,8 @@
 /**
  * cua 插件 —— 桌宠「只操作电脑 / 指令操作」模式（语音 / MiniCPM-o 5.5 指令 → 动作规划 → 原生辅助进程执行；不出声，只推动作开始 / 完成的文字）。
  *
- * 两种控制方式（配置 cua.route）：
+ * 三种控制方式（配置 cua.route）：
+ * - livepilot：纯音频前台处理聊天和分步委派，后台 LivePilot 观察桌面、规划、执行和核验。
  * - asr（后台指令模型直接控制）：本机 silero VAD + 流式 zipformer（中途稿）+ SenseVoice（定稿）。说话过程中中途稿稳定就投机调用指令模型，
  *   定稿与投机稿足够相似即直接复用（见 audio-session.ts）。admin-server /ws/cua 接麦克风 PCM，推 cua.event。
  * - o5（MiniCPM-o 5.5 控制 / Freefall 模式）：由 interaction-bridge 接线——MiniCPM-o 5.5 实时听 + 看屏幕视频，直接调用 act / find / check / say / draw 工具控制电脑；
@@ -23,12 +24,13 @@ import { Context } from 'cordis';
 import { z } from 'zod';
 import type { CuaAudioSession, CuaAudioSessionOptions, CuaCommandResult, CuaEvent, CuaGateway, CuaOverlayEvent, CuaPermission, CuaPermissionStatus, CuaRoute, CuaStatusView } from '@cpmo/protocol';
 import { CUA_ROUTES, CUA_SETTINGS_PANES, RELEASE_PROFILE } from '@cpmo/protocol';
-import { asrModelsRoot, resolveWorkspaceRoot } from '../../constants';
+import { DEFAULT_DATA_DIR, asrModelsRoot, resolveWorkspaceRoot } from '../../constants';
 import { ConfigurablePlugin, defineConfigSpec, resolveSecret } from '../../services/configurable';
 import { ASR_LOCAL_MODELS, ASR_STREAMING_MODELS, asrModelDir } from '../asr/local-models';
 import type { CuaAsrWorkerData } from './asr-worker';
 import { CuaAsrAudioSession } from './audio-session';
 import { CuaHelperClient, resolveHelperBinPath } from './helper-client';
+import { LivePilotSession } from './livepilot-session';
 import { CuaConversation } from './conversation';
 import {
   cuaPromptLanguage,
@@ -117,8 +119,8 @@ export const cuaConfigSpec = defineConfigSpec({
   label: '指令操作',
   description:
     '桌宠「指令操作」模式：说一句（或键入一句）电脑操作指令，由指令模式模型规划动作（点击 / 输入 / 绘制标注等）并由本机辅助进程执行；' +
-    '屏幕上显示伴随光标、圈选、提示与标注，不出声，桌宠只显示动作类别与进度。' +
-    '控制方式两种：asr＝后台指令模型直接控制（本机 VAD + ASR，指令模型规划）；o5＝MiniCPM-o 5.5 控制（Freefall 模式，MiniCPM-o 5.5 实时听 + 看屏幕视频，直接调用工具控制电脑）。' +
+    '操作时保持安静，桌宠显示动作和进度。LivePilot 可用 MiniCPM-o 5.5 直接回答聊天。' +
+    '控制方式三种：livepilot＝纯音频委派，后台规划执行；asr＝后台指令模型直接控制（本机 VAD + ASR，指令模型规划）；o5＝MiniCPM-o 5.5 控制（Freefall 模式，MiniCPM-o 5.5 实时听 + 看屏幕视频，直接调用工具控制电脑）。' +
     '指令模式模型独立设置（不与后台任务模型混用），可单独开关预热，提示词支持中英文两版（按界面语言自动选择）。' +
     '仅 macOS 桌面客户端可用，需要在系统设置里给应用开「辅助功能」与「屏幕录制」权限。',
   schema: z.object({
@@ -143,11 +145,12 @@ export const cuaConfigSpec = defineConfigSpec({
     speculative: z.boolean(),
     confirmRisky: z.boolean(),
     dryRun: z.boolean(),
-    maxRounds: z.number().int().min(1).max(10),
+    maxRounds: z.number().int().min(1).max(30),
     maxSteps: z.number().int().min(1).max(50),
     helperPath: z.string(),
     screenshot: z.enum(['off', 'auto', 'always']),
     screenshotMaxWidth: z.number().int().min(480).max(2560),
+    livePilotRemember: z.boolean().default(false),
     screenshotReuse: z.number().min(0).max(0.2),
     historyTurns: z.number().int().min(0).max(30),
   }),
@@ -181,6 +184,7 @@ export const cuaConfigSpec = defineConfigSpec({
     helperPath: '',
     screenshot: 'always',
     screenshotMaxWidth: 1280,
+    livePilotRemember: false,
     screenshotReuse: 0.01,
     historyTurns: 8,
   },
@@ -189,6 +193,7 @@ export const cuaConfigSpec = defineConfigSpec({
     route: {
       label: '控制方式',
       help:
+        'livepilot＝OpenGenie 实时分步委派，后台指令模型看屏幕、执行和核验。' +
         'asr＝后台指令模型直接控制（默认）：本机 VAD + 语音识别，把指令交给指令模型用 act / find / check / say / draw 规划，再由本机执行；' +
         'o5＝MiniCPM-o 5.5 控制（Freefall 模式）：由 MiniCPM-o 5.5 实时听 + 看屏幕视频，直接调用 act / find / check / say / draw 工具控制电脑（需要语音模型连接可用）。',
       tier: 'common',
@@ -226,7 +231,7 @@ export const cuaConfigSpec = defineConfigSpec({
     },
     prewarmEnabled: {
       label: '开启预热',
-      help: '开口或会话开始时预先发一次极小请求（max_tokens=1，按预热间隔节流）热连接与前缀缓存；关闭后不发任何预热请求。',
+      help: '进入 LivePilot 指令模式时预先建立一条 MiniCPM-o 5.5 连接，最多保留 60 秒，不采集麦克风。会话开始或开口时预热后台指令模型。关闭后不发预热请求。',
       tier: 'common',
     },
     systemPromptZh: {
@@ -259,7 +264,7 @@ export const cuaConfigSpec = defineConfigSpec({
     prerollMs: { label: '前置缓冲（ms）', help: '开口前保留的音频，防吃掉第一个字（asr 入口）。', tier: 'advanced' },
     stableMs: { label: '中途稿稳定时长（ms）', help: '中途稿多久没变就拿去投机规划（asr 入口）。', tier: 'advanced' },
     earlyMs: { label: '提前定稿静音（ms）', help: '尾部静音达到这个时长就先定稿并提前规划，断句确认后直接用（asr 入口）；0＝不提前。', tier: 'advanced' },
-    speculative: { label: '边说边规划', help: '说话过程中就用中途稿提前请求指令模型；定稿相似度 ≥85% 时直接用这份规划（asr 入口）。', tier: 'advanced' },
+    speculative: { label: '边说边规划', help: '说话过程中就用中途稿提前请求指令模型；定稿相似度 ≥85% 时直接用这份规划（asr 入口）。LivePilot 在长句中提醒 MiniCPM-o 5.5 及时委派听全的第一步和后续步骤，不启用独立语音转写。', tier: 'advanced' },
     confirmRisky: { label: '不可逆操作先确认', help: '关窗口、退出应用、发送等操作不直接执行，桌宠提示后由用户再说一遍确认。', tier: 'common' },
     dryRun: { label: '演练模式', help: '只规划、解析参数，不真正操作电脑（测试用）。', tier: 'advanced' },
     maxRounds: { label: '最多规划轮数', help: '需要看新屏幕再继续时的轮数上限。', tier: 'advanced' },
@@ -272,6 +277,11 @@ export const cuaConfigSpec = defineConfigSpec({
       tier: 'common',
     },
     screenshotMaxWidth: { label: '截图宽度（像素）', help: '截图缩放到的最大宽度；越大越清楚、请求越慢。', tier: 'advanced' },
+    livePilotRemember: {
+      label: 'LivePilot 跨会话记忆',
+      help: '在本机保留最近 6 小时内最多 16 条任务摘要，可能含文件名和查到的信息。默认关闭，关闭后清除已有摘要。',
+      tier: 'advanced',
+    },
     screenshotReuse: {
       label: '截图沿用阈值',
       help:
@@ -311,6 +321,11 @@ export interface CuaRunCommandOptions {
 
 /** MiniCPM-o 5.5 freefall live 会话的打开选项（interaction-bridge 接线用）。 */
 export interface CuaLiveSessionOptions {
+  readAloud?(text: string, signal: AbortSignal): Promise<Buffer | undefined>;
+  playReadout?(pcm: Buffer): void;
+  stopReadout?(): void;
+  feedback?: (text: string) => void;
+  onClose?: () => void;
   emit: (event: CuaEvent) => void;
   locale?: string;
   signal?: AbortSignal;
@@ -412,6 +427,27 @@ export class CuaCenter extends ConfigurablePlugin<typeof cuaConfigSpec.schema> {
     });
   }
 
+  private rememberEnabled = this.config.livePilotRemember && this.config.historyTurns > 0;
+
+  private get historyPath(): string {
+    return path.join(DEFAULT_DATA_DIR, 'cua', 'livepilot-recent.json');
+  }
+
+  protected override onConfigChanged(): void {
+    // LivePilot settings are a snapshot, including dry-run and the screenshot policy.
+    // Do not let an already-open worker continue under old permissions.
+    for (const session of this.liveSessions ?? []) {
+      if (session instanceof LivePilotSession) session.close();
+    }
+    if (!this.liveSessions) return;
+    if (this.route === 'livepilot') this.syncScreenStream();
+    const remember = this.config.livePilotRemember && this.config.historyTurns > 0;
+    if (this.rememberEnabled && !remember) {
+      try { fs.rmSync(this.historyPath, { force: true }); } catch { this.log('[cua] 无法清除 LivePilot 任务摘要'); }
+    }
+    this.rememberEnabled = remember;
+  }
+
   get route(): CuaRoute {
     return this.config.route;
   }
@@ -483,6 +519,9 @@ export class CuaCenter extends ConfigurablePlugin<typeof cuaConfigSpec.schema> {
       void this.helper?.stop();
       this.helperBin = bin;
       this.helper = new CuaHelperClient({ binPath: bin, log: (line) => this.log(line.startsWith('[cua-helper]') ? line : `[cua-helper] ${line}`) });
+      this.helper.onInterrupt = (reason) => {
+        for (const session of this.liveSessions) if (session instanceof LivePilotSession) session.interrupt(reason);
+      };
     }
     try {
       await this.helper.start();
@@ -727,7 +766,7 @@ export class CuaCenter extends ConfigurablePlugin<typeof cuaConfigSpec.schema> {
   private syncScreenStream(): void {
     const helper = this.helper;
     if (helper?.running !== true) return;
-    if (this.config.screenshot === 'off') {
+    if (this.config.screenshot === 'off' || this.route === 'livepilot') {
       if (this.streaming) {
         this.streaming = false;
         void helper.request('screen.stream.stop', {}).catch(() => undefined);
@@ -817,7 +856,7 @@ export class CuaCenter extends ConfigurablePlugin<typeof cuaConfigSpec.schema> {
 
   // ─── 执行 ───
 
-  /** 执行一条文字指令（o5 路线的 delegate_task、asr 路线打字输入都走这里）。 */
+  /** 执行一条独立文字指令。连续问答和队列指令通过 openLiveSession 传入。 */
   async runCommand(command: string, options: CuaRunCommandOptions = {}): Promise<CuaCommandResult> {
     const commandId = options.commandId ?? randomUUID();
     const emit = options.emit ?? (() => {});
@@ -831,6 +870,9 @@ export class CuaCenter extends ConfigurablePlugin<typeof cuaConfigSpec.schema> {
       emit({ type: 'cua.event', kind: 'error', commandId, message, ts: Date.now() });
       return { commandId, ok: false, summary: message, steps: 0 };
     }
+    if ((options.route ?? this.route) === 'livepilot') {
+      return this.runLivePilotCommand(commandId, command, options);
+    }
     if (this.installedAppNames.length === 0) await withTimeout(this.ensureHelper(), 1_000);
     return this.runner.run({
       commandId,
@@ -839,6 +881,33 @@ export class CuaCenter extends ConfigurablePlugin<typeof cuaConfigSpec.schema> {
       emit,
       locale: cuaPromptLanguage(options.locale ?? this.lastLocale),
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    });
+  }
+
+  /** One-shot programmatic calls finish on ask. Interactive answers use openLiveSession. */
+  private async runLivePilotCommand(commandId: string, command: string, options: CuaRunCommandOptions): Promise<CuaCommandResult> {
+    if (this.route !== 'livepilot' || this.liveSessions.size || options.signal?.aborted) {
+      return { commandId, ok: false, summary: 'LivePilot 未启用、正在使用或已取消', steps: 0 };
+    }
+    return new Promise(resolve => {
+      let steps = 0;
+      const finish = (ok: boolean, summary: string) => {
+        resolve({ commandId, ok, summary, steps });
+        session.close();
+      };
+      const session = this.openLiveSession({
+        signal: options.signal, locale: options.locale,
+        emit: event => {
+          options.emit?.({ ...event, commandId });
+          if (event.kind === 'action' && event.status !== 'running') steps++;
+          if (['done', 'ask', 'error'].includes(event.kind)) finish(event.ok === true, event.message ?? event.kind);
+        },
+        onClose: () => resolve({ commandId, ok: false, summary: '操作已取消', steps }),
+      });
+      session.typedInput?.(command);
+      const args = { cmd: 'new', task: command };
+      void session.callTool({ id: commandId, name: 'delegate_task', args, rawArgs: JSON.stringify(args) })
+        .then(result => { if (!result.ok) finish(false, result.text); }, () => finish(false, '委派失败'));
     });
   }
 
@@ -914,6 +983,28 @@ export class CuaCenter extends ConfigurablePlugin<typeof cuaConfigSpec.schema> {
         close: () => {},
       };
     }
+    if (this.route === 'livepilot') {
+      this.syncScreenStream();
+      // Only one queue can own the physical pointer. A reconnect retires the old worker.
+      for (const prior of this.liveSessions) prior.close();
+      const session = new LivePilotSession({
+        ...options,
+        config: this.plannerConfig(locale),
+        settings: this.config,
+        historyPath: this.config.livePilotRemember && this.config.historyTurns ? this.historyPath : undefined,
+        overlay: (event) => this.broadcastOverlay(event),
+        helper: async (method, params, dry) => {
+          const helper = await this.ensureHelper();
+          if (!helper) throw new Error('helper_unavailable');
+          if (!this.liveSessions.has(session) && !['hands.end', 'hands.cancel'].includes(method)) throw new Error('cancelled');
+          return (await helper.request<Record<string, unknown>>('livepilot', { method, params }, { dry, timeoutMs: 25_000 })).result;
+        },
+        shell: (request) => this.ctx.executor?.launch(request),
+        dispose: () => { this.liveSessions.delete(session); options.onClose?.(); },
+      });
+      this.liveSessions.add(session);
+      return session;
+    }
     const session = this.runner.beginLiveSession({
       emit: options.emit,
       overlay: (event) => this.broadcastOverlay(event),
@@ -951,13 +1042,16 @@ export class CuaCenter extends ConfigurablePlugin<typeof cuaConfigSpec.schema> {
     const helper = this.helper?.running === true;
     if (!helper && this.helperError !== undefined) reasons.push(this.helperError);
     if (this.permissions.accessibility === false) reasons.push('未授予辅助功能权限');
-    if (this.permissions.screen_recording === false) reasons.push('未授予屏幕录制权限（看不到屏幕）');
+    // LivePilot auto falls back to AX when screen recording is unavailable.
+    const needsScreen = this.config.screenshot !== 'off' && !(this.route === 'livepilot' && this.config.screenshot === 'auto');
+    if (needsScreen && this.permissions.screen_recording === false) reasons.push('未授予屏幕录制权限（看不到屏幕）');
     const asr = this.asrWorkerData();
     const asrReady = !('error' in asr);
     if (!asrReady && this.route === 'asr') reasons.push(asr.error);
     return {
       enabled: this.enabled,
       route: this.route,
+      screenshot: this.config.screenshot,
       helper,
       accessibility: this.permissions.accessibility,
       llmConfigured,
@@ -994,6 +1088,7 @@ declare module 'cordis' {
 
 export const name = 'cua';
 export const inject = {
+  executor: { required: false },
   configCenter: { required: true },
   configRegistry: { required: true },
 };

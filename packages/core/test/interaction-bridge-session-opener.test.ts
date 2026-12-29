@@ -8,7 +8,7 @@
  * - 细开关关（sessionOpenerEnabled=false）→ 不发，记 session_opener_skipped(disabled)。
  * - 每会话只注入一次：第二次 session.created（轮换 / 重连）不重发，记 session_opener_skipped(already_fired)。
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Context } from 'cordis';
 import type { InteractionServerMessage, O5ClientEvent } from '@cpmo/protocol';
 import { UNIT_PCM16_BYTES } from '@cpmo/protocol';
@@ -49,7 +49,11 @@ afterEach(async () => {
 /** 只装会话主干（不连真端点）；o5-adapter / interaction config 在插件装载前写入；created !== false 时派发首个 session.created。 */
 async function createHarness(
   config: Record<string, unknown>,
-  options: { fc?: boolean; created?: boolean; interaction?: Record<string, unknown>; coding?: Record<string, unknown>; surface?: 'coding' | 'cua'; cuaFrame?: string } = {},
+  options: {
+    fc?: boolean; created?: boolean; interaction?: Record<string, unknown>; coding?: Record<string, unknown>;
+    surface?: 'coding' | 'cua'; cuaFrame?: string; livePilotCalls?: unknown[]; onLiveClose?: () => void;
+    asrSpy?: () => void; disableTranscription?: () => void; standby?: boolean;
+  } = {},
 ) {
   const ctx = new Context();
   ctx.plugin(SqliteService, { path: MEMORY_DB });
@@ -76,9 +80,23 @@ async function createHarness(
   if (options.surface === 'cua') {
     // 假 cua 插件：O5 路线 live 会话 + 视频帧泵；captureVideoFrame 永远截回同一帧（模拟 cua-helper 的真实屏幕帧）。
     const frame = options.cuaFrame ?? Buffer.from([0xff, 0xd8, 0xc0]).toString('base64');
+    if (options.asrSpy) ctx.provide('asr', { enabled: true, streamBegin: options.asrSpy } as never);
+    if (options.disableTranscription) ctx.provide('recording', {
+      enabled: true, disableTranscription: options.disableTranscription, feedUserAudio() {}, noteUnit() {}, endSession() {},
+    } as never);
     ctx.provide('cua', {
+      config: { speculative: true, prewarmIntervalSec: 60 }, enabled: true, prewarmEnabled: true,
+      status: () => ({ llmConfigured: true }),
+      route: options.livePilotCalls ? 'livepilot' : 'o5',
       warmUp: () => undefined,
-      openLiveSession: () => ({ commandId: 'cua-live-test', callTool: async () => ({ ok: true, text: '{}' }), close: () => undefined }),
+      openLiveSession: () => ({
+        commandId: 'cua-live-test',
+        // Trap reintroduction of the old partial-transcript path, even with speculative mode on.
+        probe: options.asrSpy,
+        answer: (reply: unknown) => options.livePilotCalls?.push(reply),
+        callTool: async (call: unknown) => { options.livePilotCalls?.push(call); return { ok: true, text: '{}' }; },
+        close: () => options.onLiveClose?.(),
+      }),
       captureVideoFrame: async () => frame,
       o5Prompt: () => 'CUA_O5_PROMPT',
     } as never);
@@ -89,6 +107,12 @@ async function createHarness(
   const messages: InteractionServerMessage[] = [];
   const outbound: O5ClientEvent[] = [];
   ctx.o5.onOutbound((event) => outbound.push(event));
+  if (options.standby) {
+    const connect = vi.spyOn(o5AdapterPlugin.O5WsClient.prototype, 'connect').mockImplementation(async function (this: o5AdapterPlugin.O5WsClient) {
+      this.dispatch({ type: 'session.created', session_id: 'standby-ready' });
+    });
+    try { ctx.interactionBridge.prepareLivePilot(true); } finally { connect.mockRestore(); }
+  }
   const duplex = ctx.interactionBridge.createDuplex();
   duplex.onMessage((message) => messages.push(message));
   duplex.start();
@@ -191,5 +215,96 @@ describe('cua surface（桌宠「指令操作」O5 路线）：浏览器黑帧�
     const states = messages.filter((message) => message.type === 'session.state');
     expect(states.length).toBeGreaterThan(0);
     expect(states.every((message) => message.type === 'session.state' && message.surface === 'cua')).toBe(true);
+  });
+});
+
+
+describe('LivePilot CUA surface', () => {
+  it('uses the Skydive task-only front and one silent dispatch policy', async () => {
+    const h = await createHarness({ ...V4, standaloneEnabled: true }, { surface: 'cua', fc: true, livePilotCalls: [] });
+    await h.fireCreated('again');
+    expect(standalones(h.outbound)).toMatchObject([{ origin: 'progress', text: expect.stringContaining('不要等待用户说完') }]);
+    const init = h.outbound.find(event => event.type === 'session.init');
+    expect(init?.system.segments).toHaveLength(1);
+    const prompt = init?.system.segments[0];
+    if (prompt?.kind !== 'text') throw Error('Expected the LivePilot text prompt');
+    expect(prompt.text).toContain('ai_non_spoken可提前响应');
+    expect(prompt.text).toContain('边说边做');
+    expect(prompt.text.slice(0, 600)).toContain('听清“打开计算器”就调用');
+    expect(init?.config).not.toHaveProperty('non_spoken_scheduling');
+    expect(init?.system.tools[0]?.function.parameters).toMatchObject({
+      properties: { cmd: { enum: ['new', 'answer', 'replace', 'stop', 'skip', 'also', 'pause', 'resume', 'drop', 'front', 'edit', 'preference'] } },
+    });
+  });
+  it('claims a ready standby without sending a second init or waiting for another created event', async () => {
+    const h = await createHarness({ ...V4, standaloneEnabled: true }, {
+      surface: 'cua', fc: true, livePilotCalls: [], created: false, standby: true,
+    });
+    expect(h.notes('livepilot_preconnect')).toMatchObject([{ ready: true }]);
+    expect(h.ctx.o5.preconnectedSessionId).toBe('standby-ready');
+    expect(h.outbound.map(event => event.type)).toEqual(['session.init', 'input.standalone']);
+    expect(h.messages).toContainEqual(expect.objectContaining({ type: 'cua.event', kind: 'ready' }));
+  });
+  it('orders the LivePilot policy before cold buffered audio without waiting for session.created', async () => {
+    const h = await createHarness({ ...V4, standaloneEnabled: true }, { surface: 'cua', fc: true, livePilotCalls: [], created: false });
+    const pcm16 = Buffer.alloc(UNIT_PCM16_BYTES, 32).toString('base64');
+    h.duplex.handleClientMessage({ type: 'audio.chunk', pcm16, seq: 0 });
+    await tick();
+    expect(h.outbound.slice(0, 3).map(event => event.type)).toEqual(['session.init', 'input.standalone', 'input.append']);
+    await h.fireCreated('ready');
+    expect(standalones(h.outbound)).toHaveLength(1);
+  });
+  it('forwards consecutive LivePilot audio units before the previous ACK', async () => {
+    const { duplex, outbound } = await createHarness(V4, { surface: 'cua', fc: true, livePilotCalls: [] });
+    const pcm16 = Buffer.alloc(UNIT_PCM16_BYTES, 32).toString('base64');
+    for (let seq = 0; seq < 5; seq++) duplex.handleClientMessage({ type: 'audio.chunk', pcm16, seq });
+    await tick();
+    expect(outbound.filter(e => e.type === 'input.append').map(e => e.input_id))
+      .toEqual(['unit_001', 'unit_002', 'unit_003', 'unit_004', 'unit_005']);
+  });
+  it('routes an interactive reply directly to the current CUA worker without text injection', async () => {
+    const livePilotCalls: unknown[] = [];
+    const { duplex, outbound } = await createHarness(V4, { surface: 'cua', fc: true, livePilotCalls });
+    const answer = { type: 'cua.answer', questionId: '55556c58-55e3-482d-a120-458b667b7777', reply: { kind: 'text', text: '选择蓝色' } } as const;
+    duplex.handleClientMessage(answer);
+    expect(livePilotCalls).toEqual([answer]);
+    expect(JSON.stringify(outbound)).not.toContain('选择蓝色');
+  });
+  it.each([false, true])('routes microphone audio to O5 alone with recording=%s', async recording => {
+    const livePilotCalls: unknown[] = [];
+    const asrSpy = vi.fn();
+    const disableTranscription = recording ? vi.fn() : undefined;
+    const { ctx, duplex } = await createHarness(V4, { surface: 'cua', fc: true, livePilotCalls, asrSpy, disableTranscription });
+    if (disableTranscription) expect(disableTranscription).toHaveBeenCalledOnce();
+    const framed = vi.fn();
+    ctx.o5.onUnitFramed(framed);
+    duplex.handleClientMessage({ type: 'audio.chunk', pcm16: Buffer.alloc(UNIT_PCM16_BYTES, 32).toString('base64'), seq: 0 });
+    await tick();
+    expect(framed).toHaveBeenCalledOnce();
+    expect(asrSpy).not.toHaveBeenCalled();
+    expect(livePilotCalls).toEqual([]);
+    const args = { cmd: 'new', task: '计算五乘四十三减二十一加五等于多少' };
+    ctx.o5.handleServerEvent({ type: 'response.tool_call.done', tool_call_id: 'o5-only', name: 'delegate_task', args_raw: JSON.stringify(args) });
+    await tick();
+    expect(livePilotCalls).toMatchObject([{ name: 'delegate_task', args }]);
+  });
+  it('keeps O5 audio-only and intercepts delegate_task before Brain', async () => {
+    const livePilotCalls: unknown[] = [];
+    let closed = false;
+    const { ctx, outbound } = await createHarness(V4, { surface: 'cua', fc: true, livePilotCalls, onLiveClose: () => { closed = true; } });
+    const init = outbound.find(event => event.type === 'session.init');
+    expect(init?.generate_audio).toBe(true);
+    expect(init?.tts_prompt_audio).toMatchObject({ source: 'base64', format: 'wav', data: expect.stringMatching(/^UklGR/) });
+    expect(init?.system.segments).toHaveLength(1);
+    expect(init?.input_mode).toBe('audio');
+    expect(init?.system.tools.map(tool => tool.function.name)).toEqual(['delegate_task']);
+    expect(JSON.stringify(init?.system.segments)).toContain('LivePilot');
+    ctx.o5.handleServerEvent({ type: 'response.tool_call.done', tool_call_id: 'cua-1', name: 'delegate_task', args_raw: '{"cmd":"pause"}' });
+    await tick();
+    expect(livePilotCalls).toMatchObject([{ name: 'delegate_task', args: { cmd: 'pause' } }]);
+    expect(outbound.find(event => event.type === 'input.tool_result' && event.tool_call_id === 'cua-1')).toMatchObject({ result: '{}' });
+    ctx.o5.ws.dispatch({ type: 'session.closed', reason: 'test' });
+    await tick();
+    expect(closed).toBe(true);
   });
 });

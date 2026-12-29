@@ -286,7 +286,10 @@ export function createSessionBridge(options: SessionBridgeOptions = {}): Session
       }
       const result = interactionClientMessageSchema.safeParse(parsed);
       if (!result.success) return; // 形状不合法的帧丢弃，音频时钟不受影响
-      options.wire?.record({ sessionId: wireSessionId, direction: 'up', payload: result.data });
+      // Pet replies are session-local. Do not persist free-form answers in the wire ledger.
+      if (result.data.type !== 'cua.answer') {
+        options.wire?.record({ sessionId: wireSessionId, direction: 'up', payload: result.data });
+      }
       if (held !== undefined) {
         held.push(result.data);
         return;

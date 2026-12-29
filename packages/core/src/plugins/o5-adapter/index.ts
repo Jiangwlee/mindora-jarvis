@@ -44,6 +44,7 @@ import { formatTraceparent, newSpanId, newTraceId } from '../turn-trace/w3c';
 // 类型侧引入以激活 Context 模块增强（ctx.traceLog，可选依赖：outbox 丢帧流水）
 import type {} from '../trace-log';
 import { AckQueue, type AckQueueOptions } from './ack-queue';
+import { LivePilotStandby } from './livepilot-standby';
 import { PreparedSession } from './prepared-session';
 import { certificateHint, isCertificateFailure } from './net-diagnostics';
 import { UnitFramer, type MediaMode, type UnitFragment } from './unit-framer';
@@ -71,6 +72,8 @@ import {
 } from './wire-dialect-qwen-omni-realtime';
 import { GEMINI_LIVE_DIALECT } from './wire-dialect-gemini-live';
 import { O5WsClient } from './ws-client';
+import { readLivePilotText } from './livepilot-reader';
+import { BUILTIN_REF_AUDIO, loadInitAudio, type InitAudio } from './init-audio';
 import { LocalContextEstimator, type ContextUsage } from './context-estimator';
 import { fetchContextLimits, type ContextLimits } from './context-limits';
 import { SdkTokenCounter, type TextTokenCounter } from './token-counter';
@@ -245,7 +248,7 @@ export const O5_DECODING_POLICIES = ['constrained_decoding', 'raise_protocol_err
 export interface InitAudioPlan {
   dialect: string;
   generateAudio: boolean;
-  /** 发出去的参考音频 sha256（保留字段；semantic-v5 不上传参考音频，恒为空对象）。 */
+  /** 发出去的参考音频 sha256（普通 semantic-v5 会话为空）。 */
   sha256: { systemRef?: string; ttsPrompt?: string };
   /** 选用的音色：id = o5-adapter.voice（'' = 跟随模型设置）。 */
   voice: { id: string; name?: string; builtin?: boolean };
@@ -508,7 +511,7 @@ export const o5ConfigSpec = defineConfigSpec({
     },
     refAudioLang: {
       label: '参考音频语言',
-      help: 'semantic-v5 通过端点 URL 的 ref_audio_lang 选择模型音色。只支持中文（zh）和英文（en），不会上传本机参考音频。变更下次连接生效。',
+      help: 'semantic-v5 通过端点 URL 的 ref_audio_lang 选择模型音色。支持中文（zh）和英文（en）。LivePilot 语音回复另附随包默认音色。变更下次连接生效。',
       tier: 'common',
       visibleWhen: { key: 'dialect', equals: ['semantic-v5'] },
     },
@@ -630,7 +633,7 @@ export const o5ConfigSpec = defineConfigSpec({
       // 面向所有用户的说明：只讲「怎么选」。各协议的 wire 细节（帧形状 / init / ACK / 部署示例）见 wire-dialect.ts 里各协议自己的文件头注释。
       help:
         '语音模型服务用的通信协议，要和服务那边一致，选错会连不上或没有声音。一般不用手动选：用预设或经账户集成接入时会自动填好。' +
-        'semantic-v5：MiniCPM-o 5.5 实时端点，通过 ref_audio_lang 选择中文或英文音色，不上传本机参考音频（默认）；' +
+        'semantic-v5：MiniCPM-o 5.5 实时端点，通过 ref_audio_lang 选择中文或英文音色，LivePilot 语音回复另附随包默认音色；' +
         'gpt-live：OpenAI GPT-Live，模型与音色在「GPT-Live 模型 / 音色」里设；' +
         'moss-live：MOSS-Live 实时语音（直连 ruiyu 官方接口，默认 wss://ruiyumaas.com/v1/realtime，上游 api.mosi.cn；前台模型自己调工具），模型与人设在「MOSS」各项里设；' +
         'gemini-live / qwen-omni-realtime / moss-live：第三方前台模型（前台模型自己调工具），' +
@@ -988,6 +991,10 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
    * fc_duplex=false、ACK one-in-flight 旁路（plain 模式无 ACK，红线 §14.2）。
    */
   private sessionFcEnabled = true;
+  private livePilotAudio = false;
+  private standby: LivePilotStandby | undefined;
+  private reused: LivePilotStandby | undefined;
+  private livePilotVoice: InitAudio | undefined;
   private readonly unitSentAt = new Map<string, number>();
   private spokenStartedAt = 0;
   private lastToolResultAt = 0;
@@ -1064,16 +1071,19 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
     const mediaMode = this.activeMediaMode;
     this.framer = new UnitFramer(mediaMode, this.startUnitSeq);
     this.outboxDropped = 0;
-    // 红线 §14.2：无 ACK 帧的方言必须旁路 one-in-flight
+    // Speech always pipelines. Only consecutive quiet units may be coalesced.
+    // Keep ACKs for latency and handoff accounting without gating the next unit.
+    const pipeline = this.livePilotAudio && isSemanticDialect(dialect) && mediaMode === 'audio' && this.sessionFcEnabled;
     this.ackQueue = new AckQueue({
       ...this.options,
+      pipeline,
       ...(DIALECTS_WITHOUT_ACK.includes(dialect) ? { disableUnitAck: true } : {}),
       // 会话级关工具调用 = plain duplex：无 ACK 帧，必须旁路 one-in-flight
       ...(this.sessionFcEnabled ? {} : { fcDuplexEnabled: false }),
     });
     // 每次重建连接层生成新 traceparent 注入握手头（W3C Trace Context；后端/网关
     // 不认识时按普通 header 忽略，无副作用；透传时 Tempo 可把模型侧串进同一 trace）
-    this.wsTraceparentValue = formatTraceparent(newTraceId(), newSpanId());
+    this.wsTraceparentValue = this.reused?.traceparent ?? this.standby?.traceparent ?? formatTraceparent(newTraceId(), newSpanId());
     const owner: TransportOwner = { sessionId: this.sessionId, generation: this.generation, dialect };
     this.transportOwner = owner;
     this.audioChunkDroppedMs = 0;
@@ -1112,7 +1122,12 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
       // semantic-v5 / gpt-live：session.created / session.started 前不推流
       holdInputUntilCreated: DIALECTS_HOLD_INPUT_UNTIL_CREATED.includes(dialect) || this.holdForRotation,
       // 连接 / 排队 / 冷启动期间 outbox 里的音频 unit 有上限（会话切换时新连接冷启动可达 28s）：超出丢最旧并记账
-      onOutboxDropped: (unit, reason) => this.noteOutboxDropped(unit, reason),
+      onOutboxDropped: (unit, reason) => {
+        if (generation !== this.transportGeneration) return;
+        this.ackQueue.forget(unit.input_id);
+        this.unitSentAt.delete(unit.input_id);
+        this.noteOutboxDropped(unit, reason);
+      },
       onAudioChunkDropped: (durationMs) => this.noteAudioChunkDropped(durationMs),
     });
     // 只落台账的下行控制帧（gpt-live 回执 / 命令被拒 / 用户字幕；关闭握手里的最终 closed 帧）与用量快照：按本连接归属会话落账
@@ -1122,13 +1137,23 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
     this.ws.onRawFrame((direction, payload) => {
       archiveSessionId ??= owner.sessionId;
       this.ctx.foregroundArchive?.record(archiveSessionId, 'model', direction, payload, archiveGeneration);
-      if (generation === this.transportGeneration && direction === 'in') this.contextEstimator?.input(payload);
+      if (generation === this.transportGeneration && direction === 'in') {
+        this.contextEstimator?.input(payload);
+        if (this.livePilotAudio) {
+          const frame = payload as { type?: string; input?: { input_id?: string } };
+          const id = frame?.type === 'input.append' ? frame.input?.input_id : undefined;
+          const submitted = id && this.unitSentAt.get(id);
+          if (id && typeof submitted === 'number') {
+            this.recordMetric('livepilot_outbox_ms', Date.now() - submitted, { refId: id });
+          }
+        }
+      }
     });
     this.ws.onEvent((event) => { if (generation === this.transportGeneration) this.handleServerEvent(event); });
     // wire 台账（可选依赖）：上行在语义事件层观测（含 outbox 缓存的事件），下行在 handleServerEvent 落账；
     // adapter 级 onOutbound 订阅者（会话切换的用量计量等）在同一处广播——handler 同步调用、不拷贝事件体（input.append 很大）
     // 音色核对：记下本连接 init 发出去的两份参考音频 sha256，session.created 回报时对一遍
-    let sentAudio: { systemRef?: string; ttsPrompt?: string } | undefined;
+    let sentAudio = this.reused ? initAudioSha256(this.reused.init) : undefined;
     this.ws.onOutbound((event) => {
       if (generation !== this.transportGeneration) return;
       if (event.type === 'session.init') {
@@ -1156,7 +1181,7 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
       this.probeContextLimits(ws, estimator, headers, tlsInsecureSkipVerify,
         () => generation === this.transportGeneration);
     });
-    if (prepared) this.notifyContextUsage(generation);
+    if (prepared?.estimator) this.notifyContextUsage(generation);
   }
 
   private probeContextLimits(ws: O5WsClient, estimator: LocalContextEstimator, headers: Record<string, string>,
@@ -1171,6 +1196,87 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
       .then((probed) => {
         if (current() && !ws.isClosed) estimator.setLimits(probed);
       });
+  }
+
+  private standbySignature(init: SessionInitEvent): string {
+    const config = this.config;
+    return crypto.createHash('sha256').update(JSON.stringify([init, config.backendWsUrl, config.refAudioLang,
+      config.queueGate, config.queueDoneTimeoutMs, config.tlsInsecureSkipVerify,
+      resolveBackendToken(process.env, config.backendToken)])).digest('hex');
+  }
+
+  cancelLivePilotStandby(): void {
+    const previous = this.standby;
+    this.standby = undefined;
+    previous?.close();
+  }
+
+  prepareLivePilot(params: BuildInitParams): void {
+    const config = this.config;
+    if (this.sessionId || !this.enabled || !this.endpointConfigured || config.dialect !== 'semantic-v5') return;
+    const init = this.composeInit(params, true, config.generateAudio ? loadInitAudio(BUILTIN_REF_AUDIO) : undefined);
+    if (init.system.tools.length !== 1 || init.system.tools[0]?.function.name !== 'delegate_task') return;
+    const signature = this.standbySignature(init);
+    if (this.standby?.signature === signature && !this.standby.prepared.ws.isClosed) return;
+    this.cancelLivePilotStandby();
+    const traceparent = formatTraceparent(newTraceId(), newSpanId());
+    const ws = new O5WsClient(buildBackendUrl({ url: config.backendWsUrl, dialect: config.dialect,
+      mediaMode: 'audio', mossModel: '', mossUser: '', refAudioLang: config.refAudioLang }), {
+      codec: createWireCodec(config.dialect), headers: { ...buildAuthHeaders(process.env, config.backendToken), traceparent },
+      tlsInsecureSkipVerify: config.tlsInsecureSkipVerify, queueGate: config.queueGate,
+      holdInputUntilCreated: true, queueDoneTimeoutMs: config.queueDoneTimeoutMs,
+      onOutboxDropped: (unit, reason) => {
+        if (this.ws !== ws) return;
+        this.ackQueue.forget(unit.input_id);
+        this.unitSentAt.delete(unit.input_id);
+        this.noteOutboxDropped(unit, reason);
+      },
+    });
+    this.standby = new LivePilotStandby(ws, signature, init, traceparent, () => {
+      if (this.standby?.prepared.ws === ws) this.cancelLivePilotStandby();
+    });
+  }
+
+  /** Claim a pristine connection only when the final prompt, tools, voice and endpoint still match. */
+  claimLivePilot(init: SessionInitEvent): boolean {
+    const standby = this.standby;
+    if (!standby) return false;
+    if (!this.livePilotAudio || standby.prepared.signal.aborted || standby.prepared.ws.isClosed ||
+        this.standbySignature(init) !== standby.signature) {
+      this.cancelLivePilotStandby();
+      return false;
+    }
+    this.standby = undefined;
+    this.reused = standby;
+    const prepared = standby.take();
+    prepared.archiveGeneration = ++this.archiveSequence;
+    this.ws.close();
+    this.buildTransport(prepared);
+    this.initialEvent = init;
+    for (const handler of this.outboundHandlers) handler(init);
+    this.recordWire('up', { type: 'bridge.livepilot_preconnect', ready: !!standby.created, ageMs: Date.now() - standby.started });
+    this.recordWire('up', init);
+    if (!standby.prepared.ws.isQueueGated && standby.prepared.ws.isConnected) this.contextEstimator?.input(init);
+    if (standby.created) {
+      this.recordWire('down', lifecycleWirePayload(standby.created));
+      this.emitVoiceCheck('active', initAudioSha256(init), standby.created.raw);
+      this.contextEstimator?.created(standby.created.raw);
+    }
+    return true;
+  }
+
+  get preconnectedSessionId(): string | undefined { return this.reused?.created?.sessionId; }
+
+  async readCuaText(text: string, signal: AbortSignal): Promise<Buffer | undefined> {
+    if (signal.aborted || !this.livePilotVoice || this.dialect !== 'semantic-v5' || !this.config.generateAudio) return;
+    const ws = new O5WsClient(withMediaModeUrl(this.config.backendWsUrl, 'audio', this.dialect), {
+      codec: createWireCodec(this.dialect), headers: buildAuthHeaders(process.env, this.config.backendToken),
+      tlsInsecureSkipVerify: this.config.tlsInsecureSkipVerify, queueGate: this.config.queueGate,
+      holdInputUntilCreated: true, queueDoneTimeoutMs: 10_000,
+    });
+    const init = this.buildInit({ taskPrompt: '只逐字读出[朗读]后的原文一次。不要回答、执行、改写或添加内容。', tools: [], generateAudio: true });
+    init.system.tools = [];
+    return readLivePilotText(ws, init, text, signal);
   }
 
   createPreparedSession(): PreparedSession {
@@ -1214,6 +1320,7 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
   /** Adopt the already initialized connection and its KV accounting; never resend init. */
   adoptPreparedSession(prepared: PreparedSession): O5WsClient {
     prepared.signal.throwIfAborted();
+    this.reused = undefined;
     const retired = this.ws;
     prepared.detach();
     this.framer.stop(); this.ackQueue.stop(); this.unitSentAt.clear();
@@ -1233,11 +1340,24 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
    * 注意：外部在旧 ws 上注册的 onLifecycle/onClose 需在重建后重新注册（adapter 级 onUnitFramed / onServerEvent /
    * onOutbound 订阅跨重建存活）。
    */
-  resetTransport(options: { mediaMode?: MediaMode; fc?: boolean; startUnitSeq?: number; rotation?: boolean } = {}): void {
+  resetTransport(options: { mediaMode?: MediaMode; fc?: boolean; livePilotAudio?: boolean; startUnitSeq?: number; rotation?: boolean } = {}): void {
     this.lastPlainInput = '';
     this.holdForRotation = options.rotation === true;
     this.sessionMediaMode = options.mediaMode;
     this.sessionFcEnabled = options.fc ?? true;
+    this.reused = undefined;
+    this.livePilotAudio = options.livePilotAudio === true;
+    if (!this.livePilotAudio || options.rotation || options.startUnitSeq !== undefined) this.cancelLivePilotStandby();
+    this.livePilotVoice = undefined;
+    if (this.livePilotAudio && this.config.dialect === 'semantic-v5' && this.config.generateAudio) {
+      // The FC endpoint requires an explicit WAV even with ref_audio_lang in the URL.
+      // Never substitute a microphone recording or a user file for the bundled voice.
+      try {
+        this.livePilotVoice = loadInitAudio(BUILTIN_REF_AUDIO);
+      } catch {
+        this.ctx.traceLog?.append('livepilot.voice.unavailable', '随包音色不可用，本次只显示文字，语音输入仍可用。');
+      }
+    }
     this.startUnitSeq = options.startUnitSeq ?? 0;
     this.ws.close();
     this.framer.stop();
@@ -1251,14 +1371,14 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
   /** 建立到后端的 WS 连接（联调脚本/会话管理调用）；每次连接 = 台账 generation +1。 */
   connect(): Promise<void> {
     this.ctx.wireLedger?.beginGeneration(this.sessionId ?? WIRE_DEFAULT_O5_SESSION);
-    return this.ws.connect();
+    return this.reused?.connecting ?? this.ws.connect();
   }
 
   /** 普通双工没有 ACK，以最后已发输入的 output metrics 回显确认收尾。 */
   get inputsIdle(): boolean { return this.ackQueue.isIdle && this.lastPlainInput === ''; }
 
   /**
-   * 上行积压：已分帧、还压在 ACK 队列里等放行的 unit 数（不含在途那一条；1 unit = 1 秒音频 ≈ 模型比实时晚几秒）。
+   * 首个未确认 unit 后的积压数。LivePilot 包括已经发送、等待模型确认的 unit。
    * 旁路 ACK 的会话（gpt-live / 会话级关工具调用）恒为 0。只读观测，不改流控。
    */
   get inputBacklogUnits(): number { return this.ackQueue.queuedCount; }
@@ -1432,6 +1552,7 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
    * 调用方必须先看 textChannelSupported（总开关 × 协议）；本方法不再复查，便于测试替身直接观测上行。
    */
   sendStandalone(text: string, origin?: StandaloneOrigin): void {
+    this.ackQueue.requireTick();
     this.ws.send({ type: 'input.standalone', text, ...(origin !== undefined && origin !== 'typed' ? { origin } : {}) });
   }
 
@@ -1533,15 +1654,21 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
    * MiniCPM-o 5.5 专属项只对 semantic-v5 协议有意义：gpt-live 只带任务段，工具面也不下发（client 委派）。
    */
   buildInit(params: BuildInitParams): SessionInitEvent {
+    return this.composeInit(params, false, this.livePilotVoice);
+  }
+
+  private composeInit(params: BuildInitParams, preparing: boolean, voice: InitAudio | undefined): SessionInitEvent {
+    const livePilot = preparing || this.livePilotAudio;
+    const fc = preparing || this.sessionFcEnabled;
     const config = this.config;
     const generateAudio = params.generateAudio ?? config.generateAudio;
     // MiniCPM-o 5.5 专属项（训练壳 / checkpoint / unit_policy）只对 MiniCPM-o 5.5 协议有意义：gpt-live 只带任务段，
     // 工具面也不下发（client 委派，前台模型没有工具）——切到 gpt-live 时配置里残留的 MiniCPM-o 5.5 配方不会混进 instructions
-    const caps = this.capabilities;
+    const caps = preparing ? this.configuredCapabilities : this.capabilities;
     // init 跟着本条连接的协议走（codec 按它编码；resetTransport 按配置定死，与 config.dialect 一致）
-    const v5 = this.transportDialect === 'semantic-v5';
+    const v5 = preparing || this.transportDialect === 'semantic-v5';
     const segments: SystemSegment[] = [];
-    for (const shell of caps.o5Native ? config.systemSegments : []) {
+    for (const shell of caps.o5Native && !livePilot ? config.systemSegments : []) {
       if (shell.trim() === '') continue;
       // shell 段训练属性：末尾必须有换行
       segments.push({ kind: 'text', text: shell.endsWith('\n') ? shell : `${shell}\n` });
@@ -1554,18 +1681,21 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
     const init: SessionInitEvent = {
       type: 'session.init',
       protocol_version: O5_PROTOCOL_VERSION_V5,
-      ...(v5 ? { input_mode: this.activeMediaMode === 'video' ? 'omni' as const : 'audio' as const } : {}),
+      ...(v5 ? { input_mode: !preparing && this.activeMediaMode === 'video' ? 'omni' as const : 'audio' as const } : {}),
       mode: params.mode ?? 'full_duplex',
-      fc_duplex: this.sessionFcEnabled,
-      generate_audio: generateAudio,
+      fc_duplex: fc,
+      generate_audio: generateAudio && (!v5 || !livePilot || !!voice),
+      ...(v5 && generateAudio && voice ? {
+        tts_prompt_audio: { source: 'base64' as const, format: 'wav' as const, data: voice.data },
+      } : {}),
       system: {
         segments,
-        tools: this.sessionFcEnabled && caps.foregroundTools ? this.initToolDefinitions(params.tools, params.forcedToolNames) : [],
+        tools: fc && caps.foregroundTools ? this.initToolDefinitions(params.tools, params.forcedToolNames) : [],
       },
     };
     // checkpoint 断言 / unit_policy / 调度模式只在工具调用开着时发；
     // decoding_policy：semantic-v5 发，且关工具调用（fc=false）也发——不发服务端回到缺省 raise_protocol_error
-    if (this.sessionFcEnabled && isSemanticDialect(this.config.dialect)) {
+    if (fc && isSemanticDialect(this.config.dialect)) {
       if (this.config.checkpointProfileId.trim() !== '') {
         init.checkpoint_profile_id = this.config.checkpointProfileId.trim();
       }
@@ -1573,7 +1703,8 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
         init.unit_policy = this.config.unitPolicy;
       }
       init.config = {
-        non_spoken_scheduling: this.config.nonSpokenScheduling,
+        // Let the active checkpoint choose its scheduling policy, like OpenGenie.
+        ...(!livePilot ? { non_spoken_scheduling: this.config.nonSpokenScheduling } : {}),
         ...(v5 ? { decoding_policy: this.config.decodingPolicy } : {}),
       };
     } else if (v5) {
@@ -1582,7 +1713,7 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
     return init;
   }
 
-  /** semantic-v5 通过 ref_audio_lang 选用模型音色，不上传本机参考音频；这里只记下当前配置的语音参数供会话核对。 */
+  /** 普通会话使用端点音色。LivePilot 在 resetTransport 时加载随包参考音频。 */
   private resolveAudioPlan(dialect: string, generateAudio: boolean): InitAudioPlan {
     return { dialect, generateAudio, sha256: {}, voice: { id: this.config.voice.trim() } };
   }
@@ -1598,16 +1729,20 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
 
   /** 会话结束：放掉本场会话定下的语音参数（下一场按届时的配置重新定）。 */
   releaseSessionAudio(): void {
+    this.reused = undefined;
+    this.livePilotVoice = undefined;
     this.sessionAudio = undefined;
   }
 
   /** 本场会话的音色（semantic-v5 且已定下时有；bridge 随 session.state.voice 下发）。 */
   get sessionVoice(): InitAudioPlan['voice'] | undefined {
+    if (this.livePilotVoice) return { id: BUILTIN_REF_AUDIO, builtin: true, name: '默认 · 温柔女声' };
     return this.sessionAudio && isSemanticDialect(this.sessionAudio.dialect) ? this.sessionAudio.voice : undefined;
   }
 
-  /** 本场会话发出去的两份参考音频的 sha256（semantic-v5 不上传参考音频，恒为空对象）。 */
+  /** 本场会话发出去的两份参考音频的 sha256（LivePilot 开启语音回复时包含随包音色）。 */
   get sessionAudioSha256(): InitAudioPlan['sha256'] | undefined {
+    if (this.livePilotVoice) return { ttsPrompt: this.livePilotVoice.sha256 };
     return this.sessionAudio && isSemanticDialect(this.sessionAudio.dialect) ? this.sessionAudio.sha256 : undefined;
   }
 
@@ -1632,7 +1767,7 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
     }
   }
 
-  /** 开会话前预检 init 参考音频：semantic-v5 不上传参考音频，无需预检（保留接口给会话入口）。 */
+  /** 开会话前预检 init 参考音频：LivePilot 的随包音色在连接初始化时加载，缺失时仅关闭语音输出。 */
   initAudioIssue(): { message: string; field?: string } | undefined {
     return undefined;
   }
@@ -1667,6 +1802,11 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
     }
     for (const unit of units) {
       for (const handler of this.unitFramedHandlers) handler(unit);
+      // Keep the local recording clock continuous. Only transmitted IDs enter ACK accounting.
+      if (this.ackQueue.coalesceSilence(unit, fragment.forceCommit === true)) {
+        this.recordMetric('livepilot_quiet_skipped', 1, { refId: unit.input_id });
+        continue;
+      }
       // 网关排队中只留最近 QUEUE_HOLD_MAX_UNITS 个（排队可能几分钟，整段缓存会让模型分到 worker 后先嚼几十秒旧音频）
       const queued = this.ws.isQueued;
       const { send, droppedUnits } = this.ackQueue.enqueue(unit, queued ? { maxQueued: QUEUE_HOLD_MAX_UNITS } : {});
@@ -1680,7 +1820,7 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
       }
       if (send) {
         if (this.ackQueue.bypassed) this.lastPlainInput = send.input_id;
-        this.unitSentAt.set(send.input_id, Date.now());
+        else this.unitSentAt.set(send.input_id, Date.now());
         this.ws.send(send);
         sent.push(send);
       }
@@ -1717,6 +1857,7 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
       const done: InputToolResultDoneEvent = { type: 'input.tool_result.done', tool_call_id: toolCallId };
       events.push(done);
     }
+    this.ackQueue.requireTick();
     for (const event of events) this.ws.send(event);
     // 首响时延采集点：回填完成 → 模型开口首个 spoken token
     this.lastToolResultAt = Date.now();
@@ -1752,10 +1893,9 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
     this.recordWire('down', event);
     if (event.type === 'response.context.usage' && event.input_id === this.lastPlainInput) this.lastPlainInput = '';
     if (event.type === 'response.unit.committed') {
-      const ackedId = this.ackQueue.pendingInputId;
-      const { isAck, send } = this.ackQueue.acknowledge(event);
+      const { acknowledgedId: ackedId, send } = this.ackQueue.acknowledge(event);
       // unit push → ACK 往返时延（§12.5 时间维度第一项）
-      if (isAck && ackedId !== '' && this.ackQueue.pendingInputId !== ackedId) {
+      if (ackedId !== undefined) {
         const sentAt = this.unitSentAt.get(ackedId);
         if (sentAt !== undefined) {
           this.unitSentAt.delete(ackedId);
@@ -1769,6 +1909,10 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
     } else if (event.type === 'response.unit.started') {
       // 服务端开始处理哪条 input：ACK 队列记下 in-flight 的 unit_index（committed 的 id 对不上时据此兜底释放）
       this.ackQueue.noteStarted(event);
+      if (this.livePilotAudio && event.input_id) {
+        const sentAt = this.unitSentAt.get(event.input_id);
+        if (sentAt !== undefined) this.recordMetric('livepilot_start_wait_ms', now - sentAt, { refId: event.input_id });
+      }
     } else if (event.type === 'response.spoken.delta') {
       if (this.spokenStartedAt === 0) {
         this.spokenStartedAt = now;
@@ -1798,8 +1942,10 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
   }
 
   stop(): void {
+    this.cancelLivePilotStandby();
     this.framer.stop();
     this.ackQueue.stop();
+    this.unitSentAt.clear();
     this.ws.close();
   }
 }

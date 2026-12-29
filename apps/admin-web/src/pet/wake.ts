@@ -74,6 +74,7 @@ export function wakeChipLabel(state: WakeState, words: Messages['pet']['wake']):
 
 /** 一路采集（生产里是裸采集的 createMicCapture；测试注入假的）。 */
 export interface WakeMic {
+  readLevel?(): number;
   close(): void;
 }
 
@@ -306,9 +307,10 @@ export class WakeListener {
 // ─── 与会话 store 的绑定 ─────────────────────────────────────
 
 /** 绑定所需的 store 子集（生产 = useInteractionSessionStore；测试可直接用真 store）。 */
+type WakeSessionState = { status: WakeConnection; micDeviceId?: string | undefined };
 export interface WakeSessionStore {
-  getState(): { status: WakeConnection };
-  subscribe(listener: (state: { status: WakeConnection }, previous: { status: WakeConnection }) => void): () => void;
+  getState(): WakeSessionState;
+  subscribe(listener: (state: WakeSessionState, previous: WakeSessionState) => void): () => void;
 }
 
 /**
@@ -322,6 +324,9 @@ export function bindWakeArming(listener: Pick<WakeListener, 'arm' | 'disarm'>, i
   };
   evaluate();
   return store.subscribe((state, previous) => {
-    if (state.status !== previous.status) evaluate();
+    if (state.micDeviceId !== previous.micDeviceId && shouldArmWake(inputs, state.status)) {
+      listener.disarm();
+      listener.arm();
+    } else if (state.status !== previous.status) evaluate();
   });
 }

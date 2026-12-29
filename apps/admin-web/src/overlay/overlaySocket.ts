@@ -23,7 +23,7 @@ export function buildOverlayWsUrl(location: { protocol: string; host: string }):
 
 const CURSOR_MODES: ReadonlySet<string> = new Set(['move', 'click', 'double', 'right', 'drag', 'scroll', 'type', 'wait', 'ok', 'fail']);
 const OVERLAY_STATES: ReadonlySet<string> = new Set(['idle', 'listening', 'thinking', 'working', 'waiting', 'done', 'error']);
-const RING_TONES: ReadonlySet<string> = new Set(['target', 'point', 'region']);
+const RING_TONES: ReadonlySet<string> = new Set(['target', 'point', 'region', 'window', 'control']);
 const HINT_TONES: ReadonlySet<string> = new Set(['info', 'ok', 'warn']);
 
 function isFiniteNumber(value: unknown): value is number {
@@ -56,6 +56,7 @@ export function parseOverlayFrame(raw: unknown): CuaOverlayEvent | undefined {
     case 'presence': {
       if (typeof data.on !== 'boolean') return undefined;
       const out: Extract<CuaOverlayEvent, { kind: 'presence' }> = { type: 'cua.overlay', kind: 'presence', on: data.on, ts };
+      if (data.style === 'nova') out.style = 'nova';
       if (data.state !== undefined) {
         if (typeof data.state !== 'string' || !OVERLAY_STATES.has(data.state)) return undefined;
         out.state = data.state as NonNullable<typeof out.state>;
@@ -65,6 +66,11 @@ export function parseOverlayFrame(raw: unknown): CuaOverlayEvent | undefined {
         out.label = data.label;
       }
       return out;
+    }
+    case 'keycap': {
+      if (!isFiniteNumber(data.x) || !isFiniteNumber(data.y) || !Array.isArray(data.keys) ||
+          !data.keys.length || data.keys.length > 6 || !data.keys.every(k => isText(k, 1, 16))) return undefined;
+      return { type: 'cua.overlay', kind, keys: data.keys, x: data.x, y: data.y, ts };
     }
     case 'cursor': {
       if (typeof data.mode !== 'string' || !CURSOR_MODES.has(data.mode)) return undefined;

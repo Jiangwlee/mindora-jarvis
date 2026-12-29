@@ -198,6 +198,7 @@ export class RecordingCenter extends ConfigurablePlugin<typeof recordingConfigSp
   /** 本发行写不写来源标识（见 RecordingPluginConfig.contentLabelling）。 */
   private readonly contentLabelling: boolean;
   private readonly sessions = new Map<string, SessionRecordingState>();
+  private readonly audioOnly = new Set<string>();
   /** 老会话按台账推出的回合号（会话 id → 待推行的签名 + 行 id → 回合号；最近用到的在后）。 */
   private readonly inferredTurns = new Map<string, { signature: string; turns: Map<string, number> }>();
   /** 会话 → 已发出、尚未定稿（成功 / 失败）的 ASR 回填数（会话切换前 drainTranscripts 据此等待）。 */
@@ -229,6 +230,11 @@ export class RecordingCenter extends ConfigurablePlugin<typeof recordingConfigSp
   }
 
   // ── interaction-bridge 喂入面（全部旁路纪律：try/catch 自吞） ──
+
+  /** Set before the first media unit. Keep recording and voice gating independent of ASR. */
+  disableTranscription(sessionId: string): void {
+    this.audioOnly.add(sessionId);
+  }
 
   /** 用户上行 PCM16（16kHz s16le）；VAD 状态机推进，收段落库。 */
   feedUserAudio(sessionId: string, pcm16: Uint8Array): void {
@@ -313,6 +319,7 @@ export class RecordingCenter extends ConfigurablePlugin<typeof recordingConfigSp
 
   /** 会话结束：VAD 未收段强制收掉、助手 turn 收束、状态清理。 */
   endSession(sessionId: string): void {
+    const audioOnly = this.audioOnly.delete(sessionId);
     try {
       const state = this.sessions.get(sessionId);
       if (!state) return;
@@ -323,7 +330,7 @@ export class RecordingCenter extends ConfigurablePlugin<typeof recordingConfigSp
       this.sessions.delete(sessionId);
     }
     // 本机转写：会话结束不再拦着空闲释放模型（asr 内部自吞异常）
-    this.ctx.asr?.noteSessionEnded?.(sessionId);
+    if (!audioOnly) this.ctx.asr?.noteSessionEnded?.(sessionId);
     // 声纹锁：释放该会话的主人声纹（旁路，缺席静默）
     try {
       this.ctx.speakerLock?.endSession(sessionId);
@@ -339,6 +346,7 @@ export class RecordingCenter extends ConfigurablePlugin<typeof recordingConfigSp
   forgetSessions(sessionIds: readonly string[]): void {
     for (const sessionId of sessionIds) {
       this.sessions.delete(sessionId);
+      this.audioOnly.delete(sessionId);
       this.inferredTurns.delete(sessionId);
     }
   }
@@ -435,6 +443,8 @@ export class RecordingCenter extends ConfigurablePlugin<typeof recordingConfigSp
     const existing = this.sessions.get(sessionId);
     if (existing) return existing;
     const { vadThresholdDb, vadOpenMs, vadCloseMs } = this.config;
+    // Capture the policy for delayed speaker verification, including after endSession.
+    const transcribe = !this.audioOnly.has(sessionId);
     const state: SessionRecordingState = {
       vad: undefined as unknown as VadSegmenter,
       userOpenAt: undefined,
@@ -456,7 +466,7 @@ export class RecordingCenter extends ConfigurablePlugin<typeof recordingConfigSp
           state.userUnitFrom = state.lastUnitIndex;
           const uttId = crypto.randomUUID();
           state.userUttId = uttId;
-          state.userStreaming = this.beginPartial(sessionId, uttId, opening);
+          state.userStreaming = transcribe && this.beginPartial(sessionId, uttId, opening);
         },
         onSegment: (segment) => {
           const startedAt = state.userOpenAt ?? Date.now();
@@ -474,6 +484,7 @@ export class RecordingCenter extends ConfigurablePlugin<typeof recordingConfigSp
             this.persistUtterance(sessionId, {
               id: uttId,
               streamed,
+              transcribe,
               role: 'user',
               pcm: segment.pcm,
               sampleRate: INPUT_SAMPLE_RATE,
@@ -501,7 +512,7 @@ export class RecordingCenter extends ConfigurablePlugin<typeof recordingConfigSp
     );
     this.sessions.set(sessionId, state);
     // 本机转写：会话开始即预热模型（worker 线程里加载，第一句话不吃冷启动），会话期间常驻（asr 内部自吞异常）
-    this.ctx.asr?.noteSessionActive?.(sessionId);
+    if (transcribe) this.ctx.asr?.noteSessionActive?.(sessionId);
     // 声纹锁：有会话时它的模型下载限速（旁路，缺席静默）
     try {
       this.ctx.speakerLock?.noteSessionActive?.(sessionId);
@@ -663,6 +674,7 @@ export class RecordingCenter extends ConfigurablePlugin<typeof recordingConfigSp
       id?: string;
       /** 这一段出过临时字（定稿失败 / 无语音时要发撤销）。 */
       streamed?: boolean;
+      transcribe?: boolean;
       role: UtteranceRole;
       pcm: Buffer;
       sampleRate: number;
@@ -711,7 +723,7 @@ export class RecordingCenter extends ConfigurablePlugin<typeof recordingConfigSp
         );
       this.enforceRetention();
       // 用户段无文字 → ASR 异步回填（失败静默降级 text_source=none）
-      if (utterance.role === 'user' && utterance.text === '' && audioPath !== '') {
+      if (utterance.role === 'user' && utterance.transcribe && utterance.text === '' && audioPath !== '') {
         this.backfillAsr(uttId, sessionId, path.join(this.root, audioPath), utterance.streamed === true);
       }
       return { id: uttId, audioPath };

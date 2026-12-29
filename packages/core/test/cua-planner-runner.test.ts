@@ -676,6 +676,21 @@ describe('cuaConfigSpec（指令模式配置）', () => {
     expect(cuaPlugin.cuaConfigSpec.uiHints.prewarmEnabled?.tier).toBe('common');
   });
 
+  it('LivePilot uses its own command path and closes on a permission change', async () => {
+    const ctx = await createCuaContext();
+    ctx.configCenter.set('cua', 'route', 'livepilot');
+    ctx.configCenter.set('cua', 'llmApiKey', 'stub');
+    ctx.configCenter.set('cua', 'dryRun', true);
+    ctx.configCenter.set('cua', 'prewarmEnabled', false);
+    expect(ctx.cua.status().route).toBe('livepilot');
+    expect((await ctx.cua.runCommand('打开')).summary).toContain('incomplete');
+    const session = ctx.cua.openLiveSession({ emit() {} });
+    const call = { id: 'pause', name: 'delegate_task', args: { cmd: 'pause' }, rawArgs: '{}' };
+    expect((await session.callTool(call)).ok).toBe(true);
+    ctx.configCenter.set('cua', 'screenshot', 'off');
+    expect((await session.callTool({ ...call, id: 'again' })).ok).toBe(false);
+  });
+
   it('旧库里的旧键被 zod 剥离（无需迁移）', () => {
     const parsed = cuaPlugin.cuaConfigSpec.schema.parse({
       ...(cuaPlugin.cuaConfigSpec.defaults as Record<string, unknown>),

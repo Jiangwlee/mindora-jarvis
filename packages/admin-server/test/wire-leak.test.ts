@@ -97,6 +97,20 @@ afterEach(() => {
 });
 
 describe('session-bridge wire 泄漏回归', () => {
+  it('桌宠问题回复只交给当前会话，不进 wire 台账', () => {
+    const { gateway, records } = recordingWireGateway();
+    const handleClientMessage = vi.fn();
+    const bridge = createSessionBridge({ wire: gateway, createDuplex: () => ({ ...tickingDuplex(), handleClientMessage }) });
+    const socket = new FakeSocket();
+    bridge.wss.emit('connection', socket);
+    const answer = { type: 'cua.answer', questionId: '55556c58-55e3-482d-a120-458b667b7777', reply: { kind: 'text', text: '选择右侧' } };
+    socket.emit('message', JSON.stringify(answer));
+    expect(handleClientMessage).toHaveBeenCalledWith(answer);
+    expect(records).toHaveLength(0);
+    socket.emit('close');
+    bridge.close();
+  });
+
   it('socket close 后：duplex 定时器已清、无新下发帧、该 sessionId 无新台账写入', () => {
     vi.useFakeTimers();
     const { gateway, records } = recordingWireGateway();

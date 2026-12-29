@@ -50,3 +50,7 @@ bash desktop/cua-helper/build.sh   # → desktop/cua-helper/bin/cua-helper（本
 `permissions.request` 一次性请求全部权限：未授权时调用 `AXIsProcessTrustedWithOptions(prompt)`、`CGRequestScreenCaptureAccess()`、`CGRequestListenEventAccess()`、`CGRequestPostEventAccess()` 与 `AVCaptureDevice.requestAccess(for: .audio)`（最多等 1.5s），返回与 `permissions` 同形状的最新状态。`permissions.open(pane)` 打开系统设置对应隐私面板（`pane` 取 `accessibility` / `screen_recording` / `input_monitoring` / `post_events` / `microphone` / `automation`，或直接给 `Privacy_*` 标识），返回 `{"opened":true,"pane":…,"url":…}`；两个权限 op 都不需要辅助功能 / 录屏权限即可调用。
 
 权限记在**负责进程**（启动 helper 的终端 / 桌面 app）名下，不是 helper 本身。缺权限时非 dry 请求报 `no_accessibility: ...`，dry 请求在描述里带 `requires` 和当前授权状态。
+
+## LivePilot
+
+`op=livepilot` 用 `method` 指定动作，参数放在 `params` 内以保留嵌套的控件或卡片 ID。例如 `{"id":1,"op":"livepilot","method":"act.key","params":{"combo":"left"},"dry":true}`。`hands.cancel` 从读取线程直接中断当前动作。用户接管时会额外发出 `livepilotInterrupt` 事件，值为 `user` 或 `cancel`。卡片脚本和样式在构建时嵌入二进制。配置、限制和离线回放见 [LivePilot 说明](../../docs/livepilot-cua.md)。

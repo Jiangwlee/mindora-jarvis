@@ -31,6 +31,7 @@ import { CODING_HIDDEN_FOREGROUND_TOOLS } from '../coding-agent/foreground-promp
 import { setTimeout as retryDelay } from 'node:timers/promises';
 import { buildSessionMemory, contextTokens } from './session-memory';
 import { RETRIEVE_MEMORY_TOOL_DEFINITION, retrieveMemoryArgsSchema } from './retrieve-memory-tool';
+import { LivePilotSpeech } from './livepilot-speech';
 import { UserSpeechGate } from './user-speech';
 import { AudioInjector, type AudioInjectLoudnessOptions } from './audio-injector';
 import { isSemanticDialect } from '../o5-adapter/wire-dialect';
@@ -206,6 +207,7 @@ import type { SessionRotationService } from '../session-rotation';
 import type { FrontendToolProjectionEvent } from '../tool-registry';
 import { BUS_TOPIC_USER_PROMPT, type UserPrompt } from '@cpmo/protocol';
 import type { CuaEvent } from '@cpmo/protocol';
+import { livePilotPrompt, livePilotSilenceNote, livePilotTools } from '../cua/livepilot-session';
 import { CUA_LIVE_TOOL_NAMES, cuaPlannerToolDefs, cuaPromptLanguage } from '../cua/planner';
 import type { CuaLiveSession } from '../cua';
 import { DEFAULT_DELEGATION_CONTRACT, DEFAULT_TASK_PROMPT } from './prompts';
@@ -1784,6 +1786,10 @@ class CoreInteractionDuplex implements InteractionDuplex {
   private cuaVideoTimer: NodeJS.Timeout | undefined;
   private cuaVideoInflight = false;
   private cuaUserSpeaking = false;
+  // Pinned for the entire logical call, including transport rotation.
+  private livePilotAudio = false;
+  private readonly liveSpeech = new LivePilotSpeech();
+  private readoutTurn = 0;
   /** 进度提问兜底的窗口（每会话一个；屏蔽后台的档位不挂）：用户语音问进度、前台 4 秒内没调 delegate_task → 留痕并补报。 */
   private progressQuestion: ProgressQuestionWatch | undefined;
   /** 算式提问兜底 + 计算声称留痕（calc-question.ts；每会话一个，屏蔽后台的档位不挂）。 */
@@ -1861,6 +1867,13 @@ class CoreInteractionDuplex implements InteractionDuplex {
   // ── InteractionDuplex 接口 ──
 
   handleClientMessage(message: InteractionClientMessage): void {
+    // A local reply belongs to the blocked worker, not the voice transcript or foreground archive.
+    if (message.type === 'cua.answer') {
+      if (!this.stopping && this.sessionId !== undefined && this.surface === 'cua' && !this.handoff) {
+        this.cuaLiveSession?.answer?.(message);
+      }
+      return;
+    }
     this.center.context.foregroundArchive?.record(this.sessionId, 'interaction', 'in', message, this.modelGeneration);
     if (this.stopping) return;
     // A client may still have frames in flight when it receives switching=true.
@@ -1898,12 +1911,26 @@ class CoreInteractionDuplex implements InteractionDuplex {
           // 旁路纪律
         }
       }
-      const voiced = this.userSpeech.observe(Buffer.from(message.pcm16, 'base64'), USER_VOICE_RMS_DB);
+      const pcm = Buffer.from(message.pcm16, 'base64');
+      const voiced = this.userSpeech.observe(pcm, USER_VOICE_RMS_DB);
       if (voiced) {
         this.lastUserVoiceAt = Date.now();
         this.rotation.noteUserSpeech(this.lastUserVoiceAt);
       }
-      if (this.surface === 'cua') this.observeCuaSpeech(voiced);
+      if (this.livePilotAudio) {
+        this.liveSpeech.observe(pcm, phase => {
+          if (phase === 'resume') {
+            if (!this.pendingToolArgs.size && !this.center.context.speakerLock?.gating) this.cuaLiveSession?.clauseBreak?.();
+          } else this.observeCuaSpeech(phase === 'start');
+        });
+        const session = this.cuaLiveSession;
+        if (session?.firstReminder && !session.busy && this.textChannel && this.backendUp && !this.backendClosed &&
+            !this.handoff && !this.rotation.rotating && !this.speaking && !this.pendingToolArgs.size &&
+            !this.center.context.speakerLock?.gating) {
+          const hint = this.liveSpeech.firstReminder();
+          if (hint) session.firstReminder(hint.audioMs, hint.paused);
+        }
+      } else if (this.surface === 'cua') this.observeCuaSpeech(voiced);
       // Speech arriving while the old session is still alive belongs to that session.
       if (this.handoffMayDefer && (voiced || !this.userSpeech.canSwitch(this.center.config.sessionSwitchSilenceMs))) {
         this.handoff?.abort(HANDOFF_DEFERRED_FOR_SPEECH);
@@ -2243,6 +2270,12 @@ class CoreInteractionDuplex implements InteractionDuplex {
     this.switchHeldReason = undefined;
     this.shareFullTextWithBackground = options.shareFullTextWithBackground ?? true;
     this.surface = options.surface;
+    this.livePilotAudio = this.surface === 'cua' && ctx.cua?.route === 'livepilot';
+    if (this.livePilotAudio) {
+      ctx.recording?.disableTranscription(record.id);
+      if (!ctx.cua?.prewarmEnabled || !ctx.cua.config.prewarmIntervalSec || this.duplexOptions.taskPrompt !== undefined ||
+          !this.fcEnabled || this.backendOff) adapter.cancelLivePilotStandby();
+    }
     this.timezone = normalizeTimezone(options.timezone);
     this.locale = normalizeLocale(options.locale);
     this.utcOffsetMinutes = options.utcOffsetMinutes ?? 0;
@@ -2250,15 +2283,16 @@ class CoreInteractionDuplex implements InteractionDuplex {
     this.inheritedHistory = this.surface !== undefined && options.continueCall !== undefined ? this.continuedCallHistory(record.id, options.continueCall) : '';
     // 桌宠「指令操作」（surface=cua，O5 freefall 路线）：O5 要看到屏幕才能定位，方言支持视频就强制 video；
     // 方言不支持视频（capabilities.video=false）时不强行 video，照旧走 audio（cua 工具仍可用，只是 O5 看不到画面）
-    const wantVideo = options.surface === 'cua' ? ctx.o5.capabilities.video === true : options.video === true;
+    const wantVideo = options.surface === 'cua' ? ctx.cua?.route !== 'livepilot' && ctx.o5.capabilities.video === true : options.video === true;
     adapter.resetTransport({
+      livePilotAudio: this.livePilotAudio,
       ...(options.video !== undefined || options.surface === 'cua' ? { mediaMode: wantVideo ? 'video' : 'audio' } : {}),
       fc: this.fcEnabled,
     });
     this.mediaMode = adapter.activeMediaMode;
     // 请求了视频但语音模型不支持（协议能力 video=false，adapter 已按纯语音建连）：会话建立后如实提示一次
     const videoDowngraded = wantVideo && this.mediaMode !== 'video';
-    if (options.surface === 'cua' && this.mediaMode !== 'video') {
+    if (options.surface === 'cua' && ctx.cua?.route !== 'livepilot' && this.mediaMode !== 'video') {
       this.recordWireNote('cua_video_unavailable', { reason: ctx.o5.capabilities.video ? 'adapter_audio' : 'dialect_no_video' });
     }
     this.textChannel = adapter.textChannelSupported;
@@ -2289,6 +2323,10 @@ class CoreInteractionDuplex implements InteractionDuplex {
       this.recordWireNote('profile', { name: this.profile.name, mode: this.profile.mode, frontendTools: this.profile.frontendTools });
     }
 
+    if (this.livePilotAudio) this.cleanups.push(adapter.onOutbound(event => {
+      if (event.type === 'session.init') this.liveSpeech.resetTransport();
+      if (event.type === 'input.append') this.liveSpeech.sent(event.input_id);
+    }));
     this.cleanups.push(adapter.onUnitFramed((unit) => this.onUnitFramed(unit)));
     this.cleanups.push(adapter.onServerEvent((event) => this.onServerEvent(event)));
     this.cleanups.push(adapter.onContextUsage(() => {
@@ -2355,7 +2393,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
     }
     const sessionId = this.sessionId;
     const recording = ctx.recording;
-    if (recording !== undefined) {
+    if (recording !== undefined && !this.livePilotAudio) {
       this.cleanups.push(
         recording.onUserTranscript((event) => {
           if (event.sessionId !== sessionId || event.text.trim() === '') return;
@@ -2404,6 +2442,20 @@ class CoreInteractionDuplex implements InteractionDuplex {
     // 本代连接层：onLifecycle / onClose 回调 + init 先入 outbox（后端要求首帧必须是 init），连接后按序冲刷
     try {
       this.attachTransport('');
+      if (this.livePilotAudio && this.fcEnabled && !this.backendOff && this.duplexOptions.taskPrompt === undefined) {
+        // Queue the policy directly behind init. The WS created gate still applies,
+        // so it reaches O5 before any buffered speech even on a cold connection.
+        if (this.textChannel) {
+          try { adapter.sendStandalone(livePilotSilenceNote, 'progress'); }
+          catch { this.recordWireNote('livepilot_policy_skipped', { reason: 'channel_unavailable' }); }
+        }
+        this.startCuaLive();
+        if (adapter.preconnectedSessionId !== undefined) {
+          this.rotation.serverSessionId = adapter.preconnectedSessionId || undefined;
+          this.setBackendPhase('ready');
+          this.maybeSendSessionOpener();
+        }
+      }
     } catch (error) {
       // init 组装失败：不去连接，如实报错（同连接失败的出口：会话留着等用户结束；进程绝不能崩）
       const reason = error instanceof Error ? error.message : String(error);
@@ -2444,6 +2496,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
     } catch (error) {
       // 优雅报错：不崩、不断浏览器连接，session.state 带真实原因（不回落）
       this.backendUp = false;
+      if (this.livePilotAudio) this.stopCuaLive();
       // Node 多地址连接全失败抛 AggregateError（message 为空）：展开 errors[].code，原因绝不为空
       const reason = describeFetchError(error);
       ctx.traceLog?.append('interaction.connect.failed', `连接语音模型失败：${reason.slice(0, 200)}`, {
@@ -2512,6 +2565,26 @@ class CoreInteractionDuplex implements InteractionDuplex {
     initialized = false,
   ): { initChars: number; gate: BackendReadyGate } {
     const adapter = this.center.context.o5;
+    // v3 init：任务段 = 任务提示词 + 运行时上下文 + 纪律 + 工具提示 + [记忆段 carryover] + 固定协议
+    const withHistory = [this.inheritedHistory, carryover].filter((text) => text !== '').join('\n\n');
+    const composed = memory?.prompt ?? this.center.composeForegroundPrompt(this.runtimeContext([]), {
+      ...(withHistory !== '' ? { carryover: withHistory } : {}),
+      ...(this.memoryNamespace !== undefined ? { memoryNamespace: this.memoryNamespace } : {}),
+      ...(this.duplexOptions.taskPrompt !== undefined ? { taskPrompt: this.duplexOptions.taskPrompt } : {}),
+      profile: this.profile,
+    });
+    this.enabledToolNames.clear();
+    for (const name of composed.enabledTools) this.enabledToolNames.add(name);
+    this.directToolNames.clear();
+    for (const name of composed.directTools) this.directToolNames.add(name);
+    const init = initialized ? undefined : adapter.buildInit({ taskPrompt: composed.finalTaskPrompt,
+      tools: composed.toolDefinitions, forcedToolNames: composed.forcedTools,
+      ...(this.surface === 'cua' && !this.livePilotAudio ? { generateAudio: false } : {}),
+      ...(memory !== undefined ? { memoryText: memory.text } : {}) });
+    // Claim before attaching listeners. A standby has received no user input and is used only once.
+    const claimed = init && this.livePilotAudio && !this.handoff && !this.backendOff &&
+      this.duplexOptions.taskPrompt === undefined && this.center.context.cua?.prewarmEnabled &&
+      adapter.claimLivePilot(init);
     const gate = new BackendReadyGate();
     this.readyGate = gate;
     this.transport.hold(
@@ -2603,21 +2676,8 @@ class CoreInteractionDuplex implements InteractionDuplex {
         this.emitState({ error: `与语音模型的连接已断开（code=${code}${reasonText}）${hint}`, errorKind: 'closed' });
       }),
     );
-    // v3 init：任务段 = 任务提示词 + 运行时上下文 + 纪律 + 工具提示 + [记忆段 carryover] + 固定协议
-    const withHistory = [this.inheritedHistory, carryover].filter((text) => text !== '').join('\n\n');
-    const composed = memory?.prompt ?? this.center.composeForegroundPrompt(this.runtimeContext([]), {
-      ...(withHistory !== '' ? { carryover: withHistory } : {}),
-      ...(this.memoryNamespace !== undefined ? { memoryNamespace: this.memoryNamespace } : {}),
-      ...(this.duplexOptions.taskPrompt !== undefined ? { taskPrompt: this.duplexOptions.taskPrompt } : {}),
-      profile: this.profile,
-    });
-    this.enabledToolNames.clear();
-    for (const name of composed.enabledTools) this.enabledToolNames.add(name);
-    this.directToolNames.clear();
-    for (const name of composed.directTools) this.directToolNames.add(name);
-    if (!initialized) adapter.ws.send(adapter.buildInit({ taskPrompt: composed.finalTaskPrompt, tools: composed.toolDefinitions,
-      forcedToolNames: composed.forcedTools, ...(this.surface === 'cua' ? { generateAudio: false } : {}), ...(memory !== undefined ? { memoryText: memory.text } : {}) }));
-    else gate.ready();
+    if (init && !claimed) adapter.ws.send(init);
+    if (initialized) gate.ready();
     return { initChars: composed.finalTaskPrompt.length, gate };
   }
 
@@ -2769,7 +2829,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
       // 4. 重建连接层（关 A 的 ws）：媒体模式按目标（缺省沿用本会话；中途启用视频 = video，URL 带 ?mode=video）、
       //    工具开关沿用本会话，unit 号接着上一代（全会话单调）
       this.unitOffset = 0;
-      adapter.resetTransport({ mediaMode: toMediaMode, fc: this.fcEnabled, startUnitSeq: this.rotation.lastUnitIndex });
+      adapter.resetTransport({ mediaMode: toMediaMode, fc: this.fcEnabled, livePilotAudio: this.livePilotAudio, startUnitSeq: this.rotation.lastUnitIndex });
       this.mediaMode = adapter.activeMediaMode;
       // 换代即新连接：回合 trace 跟上这条连接的握手 traceparent（start 路径同口径；记忆延续换代在交接完成处另挂）
       ctx.turnTrace?.attachSession(sessionId, adapter.wsTraceparent);
@@ -2968,7 +3028,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
         ...(this.sessionId !== undefined ? { sessionId: this.sessionId } : {}),
         profile: this.profile,
       });
-      const init = ctx.o5.buildInit({ taskPrompt: prompt.finalTaskPrompt, tools: prompt.toolDefinitions, forcedToolNames: prompt.forcedTools, memoryText, ...(this.surface === 'cua' ? { generateAudio: false } : {}) });
+      const init = ctx.o5.buildInit({ taskPrompt: prompt.finalTaskPrompt, tools: prompt.toolDefinitions, forcedToolNames: prompt.forcedTools, memoryText, ...(this.surface === 'cua' && !this.livePilotAudio ? { generateAudio: false } : {}) });
       warmup.init = init;
       warmup.prepared = ctx.o5.createPreparedSession();
       const standbyClosed = (): void => {
@@ -3210,7 +3270,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
       // Input stays paused across attempts; each attempt only sends the same frozen init.
       for (let attemptNumber = 1; ; attemptNumber++) {
         check();
-        adapter.resetTransport({ mediaMode: this.mediaMode, fc: this.fcEnabled, rotation: true });
+        adapter.resetTransport({ mediaMode: this.mediaMode, fc: this.fcEnabled, livePilotAudio: this.livePilotAudio, rotation: true });
         transport = adapter.ws;
         adapter.setSession(sessionId, this.rotation.advance());
         this.rotationRequested = false;
@@ -3334,7 +3394,8 @@ class CoreInteractionDuplex implements InteractionDuplex {
         this.textChannel
       ) {
         this.center.context.o5.sendStandalone(
-          truncateCharacters(payload.fullText, this.center.config.frontendTextMaxChars),
+          (this.surface === 'cua' && this.center.context.cua?.route === 'livepilot' ? '[用户输入] ' : '') +
+            truncateCharacters(payload.fullText, this.center.config.frontendTextMaxChars),
         );
       }
       return;
@@ -3521,6 +3582,10 @@ class CoreInteractionDuplex implements InteractionDuplex {
     }
     if (this.observedText.length > 80) this.observedText.splice(0, this.observedText.length - 60);
     if (payload.role === 'user' && (source === 'asr' || source === 'typed')) {
+      if (source === 'typed') {
+        if (this.livePilotAudio) this.liveSpeech.begin();
+        this.cuaLiveSession?.typedInput?.(text);
+      }
       this.deliverPendingUtterance(text, frame.ts, source);
     }
   }
@@ -3844,6 +3909,15 @@ class CoreInteractionDuplex implements InteractionDuplex {
     if (!this.handoff && this.backendPhase !== 'ready') this.setBackendPhase('ready');
     // 冷启动追帧中：每条 ACK（adapter 已先放行下一拍）后看积压追平没有，追平立即对外报就绪
     if (event.type === 'response.unit.committed' && this.catchUp !== undefined) this.noteCatchUpAck();
+    if (this.livePilotAudio) {
+      if (!this.liveSpeech.accept(event, this.cuaLiveSession?.busy === true)) return;
+      if (event.type === 'response.spoken.delta' && this.cuaLiveSession?.chatMuted) {
+        if (event.text) this.emit({ type: 'transcript.delta', role: 'assistant', text: event.text });
+        return;
+      }
+      if (!this.liveSpeech.stale && this.speaking && (event.type === 'response.tool_call.begin' || event.type === 'response.tool_call.delta' ||
+          event.type === 'response.tool_call.done')) this.onModelYield();
+    }
     switch (event.type) {
       case 'response.spoken.delta': {
         // 打断后的残留：被打断回合还没收束前到达的口播（音频/文字）一律丢弃——用户已经听不到也不该再看到
@@ -4147,7 +4221,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
 
   /** after_spoken 模式下，口播未结束时不把后台内容送进 O5。 */
   private get delayingBackendInputs(): boolean {
-    return this.center.config.backendInjectionTiming === 'after_spoken' && (this.speaking || this.suppressResidual);
+    return !this.livePilotAudio && this.center.config.backendInjectionTiming === 'after_spoken' && (this.speaking || this.suppressResidual);
   }
 
   private queueBackendStandalone(text: string, origin?: StandaloneOrigin, shouldSend?: () => boolean): boolean {
@@ -4476,6 +4550,14 @@ class CoreInteractionDuplex implements InteractionDuplex {
         refId: toolCallId,
       });
       if (name === 'delegate_task') this.emitDelegationAction({ toolCallId, action: 'rejected', detail: 'disabled', ts: Date.now() });
+      return;
+    }
+    // Intercept before the ordinary Brain delegate_task parser. A CUA queue command
+    // must never create a general background task, even on invalid input.
+    if (this.surface === 'cua' && (this.cuaLiveSession?.speechStart || ctx.cua?.route === 'livepilot')) {
+      if (name === 'delegate_task' && this.enabledToolNames.has(name)) {
+        void this.handleCuaLiveTool(toolCallId, name, argsRaw, startedAt);
+      } else this.rejectForegroundTool(toolCallId, name, startedAt);
       return;
     }
     // 桌宠「指令操作」（surface=cua，O5 freefall 路线）：O5 直接调 act / find / check / say / draw，
@@ -6135,36 +6217,71 @@ class CoreInteractionDuplex implements InteractionDuplex {
 
   // ── 桌宠「指令操作」（surface=cua，O5 freefall 路线）：O5 实时听 + 看屏幕，直接调 act / find / check / say / draw；ctx.cua 只做定位与执行 ──
 
-  /** 开口检测（与 userSpeech 同一个能量门）：开口那一刻预取屏幕快照、节流预热辅助进程。 */
+  /** LivePilot 在开口时预热。视频直控沿用通用能量检测。 */
   private observeCuaSpeech(voiced: boolean): void {
     if (voiced) {
       if (!this.cuaUserSpeaking) {
         this.cuaUserSpeaking = true;
-        this.center.context.cua?.onSpeechStart(this.locale);
-        this.emit({ type: 'cua.event', kind: 'speech_start', route: 'o5', ts: Date.now() });
+        if (this.livePilotAudio && this.speaking) this.onModelYield();
+        if (this.cuaLiveSession?.speechStart) this.cuaLiveSession.speechStart();
+        else if (this.center.context.cua?.route !== 'livepilot') this.center.context.cua?.onSpeechStart(this.locale);
+        this.emit({ type: 'cua.event', kind: 'speech_start', route: this.center.context.cua?.route === 'livepilot' ? 'livepilot' : 'o5', ts: Date.now() });
       }
       return;
     }
-    if (this.cuaUserSpeaking && this.userSpeech.canSwitch(CUA_SPEECH_END_SILENCE_MS)) this.cuaUserSpeaking = false;
+    // LivePilot already confirmed 700 ms of silence on its own 50 ms frame clock.
+    if (this.cuaUserSpeaking && (this.livePilotAudio || this.userSpeech.canSwitch(CUA_SPEECH_END_SILENCE_MS))) {
+      this.cuaUserSpeaking = false;
+      this.cuaLiveSession?.speechEnd?.();
+    }
   }
 
   /** 启动（或取回已启动的）O5 live 会话：O5 的 act / find / check / say / draw 落在这里，事件原样透传给浏览器。 */
   private startCuaLive(): CuaLiveSession | undefined {
     if (this.cuaLiveSession !== undefined) return this.cuaLiveSession;
-    if (this.stopping) return undefined;
+    if (this.stopping || this.backendClosed) return undefined;
     const cua = this.center.context.cua;
     if (cua === undefined) return undefined;
+    if (cua.route === 'livepilot' && (this.backendOff || !this.fcEnabled || !this.enabledToolNames.has('delegate_task') ||
+        !this.center.context.o5.configuredCapabilities.foregroundTools || this.duplexOptions.taskPrompt !== undefined)) {
+      this.emit({ type: 'cua.event', kind: 'error', route: 'livepilot', message: 'LivePilot 需要启用前台工具和后台委派。', ts: Date.now() });
+      return undefined;
+    }
     const controller = new AbortController();
     this.cuaLiveAbort = controller;
     this.cuaLiveSession = cua.openLiveSession({
+      readAloud: (text, signal) => this.center.context.o5.readCuaText(text, signal),
+      playReadout: pcm => {
+        if (this.stopping || controller.signal.aborted || this.cuaUserSpeaking || this.speaking || this.handoff) return;
+        this.readoutTurn = ++this.assistantTurn;
+        this.emit({ type: 'audio.out', pcm: pcm.toString('base64'), sampleRate: OUTPUT_SAMPLE_RATE, turn: this.readoutTurn });
+      },
+      stopReadout: () => {
+        if (this.readoutTurn && !this.stopping && !controller.signal.aborted && this.readoutTurn === this.assistantTurn) {
+          this.emitState({ interrupted: true, interruptedTurn: this.readoutTurn });
+        }
+        this.readoutTurn = 0;
+      },
+      onClose: () => {
+        if (!this.stopping && !controller.signal.aborted && this.cuaLiveAbort === controller) {
+          this.emit({ type: 'cua.event', kind: 'error', route: 'livepilot', message: 'LivePilot 已停止，请重新开始指令会话。', ts: Date.now() });
+        }
+      },
+      feedback: (text) => {
+        if (this.stopping || controller.signal.aborted || !this.textChannel) return;
+        if (!this.queueBackendStandalone(text, 'progress')) this.center.context.o5.sendStandalone(text, 'progress');
+      },
       emit: (event: CuaEvent) => {
         if (!this.stopping) this.emit(event);
       },
       locale: this.locale,
       signal: controller.signal,
     });
-    cua.warmUp(this.locale);
-    this.startCuaVideoPump();
+    if (this.livePilotAudio && this.cuaUserSpeaking) this.cuaLiveSession.speechStart?.();
+    if (cua.route !== 'livepilot') {
+      cua.warmUp(this.locale);
+      this.startCuaVideoPump();
+    }
     return this.cuaLiveSession;
   }
 
@@ -6176,13 +6293,14 @@ class CoreInteractionDuplex implements InteractionDuplex {
     }
     this.cuaVideoInflight = false;
     const session = this.cuaLiveSession;
+    this.cuaUserSpeaking = false;
+    this.cuaLiveAbort?.abort();
     this.cuaLiveSession = undefined;
     try {
       session?.close();
     } catch {
       // 收尾失败不影响其余清理
     }
-    this.cuaLiveAbort?.abort();
     this.cuaLiveAbort = undefined;
   }
 
@@ -6216,7 +6334,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
   private async handleCuaLiveTool(toolCallId: string, name: string, argsRaw: string, startedAt: number): Promise<void> {
     const session = this.startCuaLive();
     if (session === undefined) {
-      this.backfill(toolCallId, JSON.stringify({ ok: false, error: 'cua_unavailable' }), startedAt, 'failed', { name, refId: toolCallId });
+      this.backfill(toolCallId, JSON.stringify({ ok: false, error: 'cua_unavailable' }), startedAt, 'failed', { name, rawResult: true, refId: toolCallId });
       return;
     }
     let args: Record<string, unknown> = {};
@@ -6228,18 +6346,24 @@ class CoreInteractionDuplex implements InteractionDuplex {
     } catch {
       invalid = true;
     }
+    if (this.livePilotAudio && this.liveSpeech.stale && args.cmd !== 'stop') {
+      this.backfill(toolCallId, JSON.stringify({ status: 'cancelled', silent: true, say: '' }), startedAt,
+        'cancelled', { name, rawResult: true, refId: toolCallId });
+      this.recordWireNote('livepilot_stale_delegate', { toolCallId });
+      return;
+    }
     try {
       const outcome = await session.callTool({ id: toolCallId, name, args, rawArgs: argsRaw, ...(invalid ? { invalid: true } : {}) });
       if (this.stopping) return;
       this.backfill(toolCallId, outcome.text, startedAt, outcome.ok ? 'done' : 'failed', {
         name,
-        refId: toolCallId,
+        rawResult: true, refId: toolCallId,
         logResult: outcome.text.slice(0, 200),
       });
     } catch (error) {
       if (this.stopping) return;
       const message = error instanceof Error ? error.message : String(error);
-      this.backfill(toolCallId, JSON.stringify({ ok: false, error: message }), startedAt, 'failed', { name, refId: toolCallId });
+      this.backfill(toolCallId, JSON.stringify({ ok: false, error: message }), startedAt, 'failed', { name, rawResult: true, refId: toolCallId });
     }
   }
 
@@ -6259,8 +6383,8 @@ class CoreInteractionDuplex implements InteractionDuplex {
     if (this.surface === 'cua' && this.center.context.cua !== undefined) {
       this.openerFired = true;
       this.recordWireNote('session_opener_skipped', { reason: 'cua_surface' });
-      this.startCuaLive();
-      this.emit({ type: 'cua.event', kind: 'ready', route: 'o5', ts: Date.now() });
+      if (!this.startCuaLive()) return;
+      this.emit({ type: 'cua.event', kind: 'ready', route: this.center.context.cua?.route === 'livepilot' ? 'livepilot' : 'o5', ts: Date.now() });
       return;
     }
     if (this.handoff !== undefined || this.rotation.rotating) {
@@ -7096,6 +7220,8 @@ class CoreInteractionDuplex implements InteractionDuplex {
   private emitState(
     extra: { interrupted?: boolean; interruptedTurn?: number; error?: string; errorKind?: SessionErrorKind; errorField?: string } = {},
   ): void {
+    // A terminal voice disconnect must not leave a desktop queue running unattended.
+    if (extra.errorKind === 'closed' && this.surface === 'cua') this.stopCuaLive();
     // 冷启动追帧：内部已就绪、对外照报 preparing（保底到点后照报 ready + lagging），进度原样带定时器算好的显示值
     const catchUp = this.active ? this.catchUpShown() : undefined;
     const announcedPhase: SessionBackendPhase | undefined = catchUp !== undefined && catchUp.lagging !== true ? 'preparing' : this.backendPhase;
@@ -7421,7 +7547,8 @@ export class InteractionBridgeCenter extends ConfigurablePlugin<typeof interacti
     // 与 init system.tools 同一个训练顺序（show_card → … → web_search → calculate → … → delegate_task …）：工具路由的逐工具句也按它排
     // cua freefall：直接用 cua 指令模型工具定义（act / find / check / say / draw），不掺任何标准工具
     const cuaLocale = cua ? cuaPromptLanguage(runtimeInput.locale) : undefined;
-    const toolDefinitions = cuaLocale !== undefined ? cuaPlannerToolDefs(cuaLocale) : orderToolsForTraining(surface.toolDefinitions);
+    const livePilot = cua && this.ctx.cua?.route === 'livepilot';
+    const toolDefinitions = livePilot ? livePilotTools : cuaLocale !== undefined ? cuaPlannerToolDefs(cuaLocale) : orderToolsForTraining(surface.toolDefinitions);
     const enabledTools = toolDefinitions.map((tool) => tool.function.name);
     const runtime = { ...runtimeInput, enabledTools, currentTimeIso: new Date().toISOString() };
     // 长期记忆（偏好 / 事实 / 约定 / 未完成待办）：每次 init 都带（含首代），排在会话切换记忆之前，同属记忆段、预算优先于前部大块；
@@ -7435,13 +7562,13 @@ export class InteractionBridgeCenter extends ConfigurablePlugin<typeof interacti
     if (cua) {
       // O5 freefall 提示词（按 locale 取中 / 英文）：整段自带工具口径，不再拼双工协议（那是 delegate_task 口径）；
       // 不带运行时上下文 / 长期记忆 / 切换记忆——O5 实时看屏幕听用户，上下文越短首个工具调用越稳
-      const taskPromptTemplate = this.ctx.cua!.o5Prompt(cuaLocale);
+      const taskPromptTemplate = livePilot ? livePilotPrompt() : this.ctx.cua!.o5Prompt(cuaLocale);
       const renderedTaskPrompt = renderPromptTemplate(taskPromptTemplate, runtime);
       const finalTaskPrompt = renderedTaskPrompt;
       const values = promptTemplateValues(runtime);
       return {
         promptLanguage,
-        systemSegments: [...adapter.config.systemSegments],
+        systemSegments: livePilot ? [] : [...adapter.config.systemSegments],
         taskPromptTemplate,
         renderedTaskPrompt,
         runtimeContext: '',
@@ -7795,6 +7922,18 @@ export class InteractionBridgeCenter extends ConfigurablePlugin<typeof interacti
     return resolveEvalProfile(this.listProfiles(), name);
   }
 
+  /** A pet entering command mode may prepare one blank connection for its next click. */
+  prepareLivePilot(enabled: boolean): void {
+    const { o5, cua } = this.ctx;
+    if (!o5 || this.activeDuplex) return;
+    if (!enabled || !this.enabled || !cua?.enabled || cua.route !== 'livepilot' || !cua.prewarmEnabled ||
+        !cua.config.prewarmIntervalSec || !cua.status().llmConfigured) {
+      o5.cancelLivePilotStandby();
+      return;
+    }
+    o5.prepareLivePilot({ taskPrompt: livePilotPrompt(), tools: livePilotTools });
+  }
+
   acquire(duplex: CoreInteractionDuplex): boolean {
     if (this.activeDuplex !== undefined && this.activeDuplex !== duplex) return false;
     this.activeDuplex = duplex;
@@ -8127,6 +8266,7 @@ export const inject = {
   traceLog: { required: false },
   perception: { required: false },
   recording: { required: false },
+  asr: { required: false },
   // turn-trace 目录序在本插件之后（provide 不广播）：运行期会话建立时已就位；缺席时回合 trace 静默跳过
   turnTrace: { required: false },
   // user-prompt 同理：缺席时不弹卡不口播

@@ -15,6 +15,7 @@ typealias Handler = (Ctx) throws -> Any
 
 let handlers: [String: Handler] = [
     "ping": { _ in ["pong": true] },
+    "livepilot": opLivePilot,
     "permissions": opPermissions,
     "permissions.request": opPermissionsRequest,
     "permissions.open": opPermissionsOpen,
@@ -135,7 +136,13 @@ if envDryRun { logErr("global dry-run enabled (CUA_DRY_RUN)") }
 
 let reader = Thread {
     while let line = readLine(strippingNewline: true) {
-        workQueue.async { handleLine(line) }
+        // Cancellation must reach an ongoing drag or key sequence before the serial
+        // worker returns. This path never dispatches an action or reads the UI.
+        if line.contains("hands.cancel"), let data = line.data(using: .utf8),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           object.str("op") == "livepilot", object.str("method") == "hands.cancel" {
+            handleLine(line)
+        } else { workQueue.async { handleLine(line) } }
     }
     // stdin 关闭：处理完队列里剩下的请求后退出
     workQueue.async { exit(0) }

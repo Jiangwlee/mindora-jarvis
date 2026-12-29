@@ -32,6 +32,7 @@ import { create } from 'zustand';
 import type {
   ClientPhotoRequestMessage,
   ClientPhotoResultMessage,
+  CuaAnswerMessage,
   CuaEvent,
   InteractionClientMessage,
   InteractionFrameMessage,
@@ -65,6 +66,8 @@ import { MicUplink, type UplinkSwitchResult } from '../utils/micUplink';
 import { EchoController } from '../utils/echoCanceller';
 import { resolveEchoCancelActive, summarizeAudioDevices } from './audioEcho';
 import {
+  AUDIO_DEVICE_PREFS_KEY,
+  isBlackHoleInput,
   listAudioDevices,
   loadAudioDevicePrefs,
   planMicDeviceChange,
@@ -552,6 +555,15 @@ function prefOf(deviceId: string | undefined, label: string | undefined): AudioD
 }
 
 const initialAudioPrefs = loadAudioDevicePrefs();
+
+/** Sample the existing input analyser for the pet. Never include output audio or open another stream. */
+export function readSessionMicLevel(): number {
+  return mutedFlag || inputPaused ? 0 : uplink?.readLevel() ?? 0;
+}
+
+export function sendCuaAnswer(questionId: string, reply: CuaAnswerMessage['reply']): boolean {
+  return !inputPaused && send({ type: 'cua.answer', questionId, reply });
+}
 
 function send(message: InteractionClientMessage): boolean {
   if (inputPaused && ['audio.chunk', 'video.frame', 'image.input', 'text.input'].includes(message.type)) return false;
@@ -1170,7 +1182,11 @@ export const useInteractionSessionStore = create<InteractionSessionState>()((set
       // 软件回声消除夹在采集块与上行之间：active 时从麦克风里减掉 AI 播放回声（保留近端=可随时打断）；
       // 旁路 / 未建时原样透传。补零块走 emit 不经这里，不参与消除。
       open: (deviceId, handlers) =>
-        createMicCapture((pcm16) => handlers.onChunk(echo !== null ? echo.processMic(pcm16) : pcm16), { ...(deviceId !== undefined ? { deviceId } : {}), onEnded: handlers.onEnded }),
+        createMicCapture((pcm16) => handlers.onChunk(echo !== null ? echo.processMic(pcm16) : pcm16), {
+          ...(deviceId !== undefined ? { deviceId } : {}),
+          raw: isBlackHoleInput(deviceId, get()),
+          onEnded: handlers.onEnded,
+        }),
       emit: (pcm16) => {
         if (inputPaused) return;
         // 静音≠停止：静音期间发等长全零帧，时钟不许停（换设备 / 设备拔掉的间隙由 MicUplink 补零块）
@@ -1314,6 +1330,22 @@ export const useInteractionSessionStore = create<InteractionSessionState>()((set
     });
   };
 
+  // 主面板和桌宠分属两个 WebView。另一窗口改了选择，只更新待机偏好，不抢正在采集的麦克风。
+  let pendingPrefs = false;
+  const syncDevicePrefs = () => {
+    if (get().status !== 'idle') {
+      pendingPrefs = true;
+      return;
+    }
+    pendingPrefs = false;
+    const prefs = loadAudioDevicePrefs();
+    set({ micDeviceId: prefs.input?.deviceId, micDeviceLabel: prefs.input?.label,
+      speakerDeviceId: prefs.output?.deviceId, speakerDeviceLabel: prefs.output?.label });
+  };
+  if (typeof window !== 'undefined') window.addEventListener?.('storage', event => {
+    if (event.key === AUDIO_DEVICE_PREFS_KEY || event.key === null) syncDevicePrefs();
+  });
+
   const teardown = (): void => {
     window.removeEventListener('beforeunload', beforeUnloadGuard);
     // 倒计时中的拍照随会话收口（服务端那边按会话结束回 unavailable）
@@ -1354,6 +1386,7 @@ export const useInteractionSessionStore = create<InteractionSessionState>()((set
       // 切换遮罩兜底收口：连接已断，不可能还在「正在延续记忆」（cutting 期间掉线也不能把遮罩留在页上）
       rotation: state.rotation !== null && state.rotation.blocking ? { ...state.rotation, blocking: false } : state.rotation,
     }));
+    if (pendingPrefs) syncDevicePrefs();
     void reconcileLiveDelegations();
   };
 
@@ -1480,8 +1513,7 @@ export const useInteractionSessionStore = create<InteractionSessionState>()((set
           });
           // VU 电平轮询（仅连接期间；随 teardown 清除）：麦克风电平 + 播放电平 / 是否在出声（桌宠口型与「说话中」）
           levelTimer = window.setInterval(() => {
-            const level = uplink?.readLevel() ?? 0;
-            set({ micLevel: mutedFlag ? 0 : level, playbackLevel: player?.outputLevel() ?? 0, speaking: player?.isPlaying() ?? false });
+            set({ micLevel: readSessionMicLevel(), playbackLevel: player?.outputLevel() ?? 0, speaking: player?.isPlaying() ?? false });
           }, MIC_LEVEL_POLL_MS);
           // 黑帧维持（video 模式会话里本地视频源关闭时占住视频槽）与抓帧同一节奏：跟着上行音频块走，见 sendUnitAlignedFrame
         };

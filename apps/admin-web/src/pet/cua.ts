@@ -3,13 +3,14 @@
  *
  * - 开始前 GET /api/v1/cua/status（cuaStartBlocker）：插件没开 / 指令模式模型没配 / asr 路线本机语音模型没就绪 /
  *   辅助进程起不来 / 没有辅助功能权限 → 不开麦克风，原因直接出气泡；
- * - 两条路线（cua.route）：
+ * - 三条路线（cua.route）：
  *   - asr：本模块的 CuaAudioLink —— 连 /ws/cua，同时开裸采集麦克风（同 wake.ts 的 openRawMic），每块 16kHz PCM16 原字节
  *     作二进制帧上行；下行 cua.event 文本帧；cua.cancel 取消当前指令；关掉连接即结束（服务端取消在执行的指令）；
  *   - o5（MiniCPM-o 5.5 控制 / Freefall）：普通交互会话（session.start.surface='cua'、不带口播、带视频，让 MiniCPM-o 5.5 实时听 + 看屏幕，
  *     直接调 act / find / check / say / draw 工具由 core 本地执行）；cua.event 随 /ws/interaction 下发
  *     （store/interactionSession 的 subscribeCuaEvents），会话的开 / 关走 pet/session.ts；
- * - 两条路线的 cua.event 过同一个 reduceCuaEvent → CuaView（气泡数据：识别中的临时字、定稿指令、逐步动作、ask / error / done）；
+ *   - livepilot：复用交互会话，语音前台仅接收音频，规划和桌面操作在后台队列执行。
+ * - 三条路线的 cua.event 过同一个 reduceCuaEvent → CuaView（气泡数据：识别中的临时字、定稿指令、逐步动作、ask / error / done）；
  * - cuaPetStatus：CuaView + 通道阶段 → 角色动画状态与状态条文案（没有 speaking：这个模式不出声）。
  * 通道路径与帧型写死成常量（前端只做类型依赖；test/pet-cua.test.ts 对照 @cpmo/protocol 防漂移）。
  */
@@ -17,6 +18,7 @@ import type { CuaActionStatus, CuaEvent, CuaRoute } from '@cpmo/protocol';
 import { apiGet, apiPost } from '../api/http';
 import { pet as zhPet } from '../i18n/messages/zh-CN/pet';
 import { useLocaleStore } from '../i18n/locale';
+import { createMicCapture } from '../utils/audio';
 import type { PetStatus, PetStatusView } from './status';
 import { WAKE_MAX_BUFFERED_BYTES, openRawMic, type WakeMic } from './wake';
 
@@ -49,6 +51,7 @@ export interface CuaPermissions {
 export interface CuaStatus {
   enabled: boolean;
   route: CuaRoute;
+  screenshot?: 'off' | 'auto' | 'always';
   helper: boolean;
   accessibility: boolean | null;
   llmConfigured: boolean;
@@ -80,7 +83,8 @@ export function parseCuaStatus(raw: unknown): CuaStatus {
         : undefined;
   return {
     enabled: value.enabled === true,
-    route: value.route === 'o5' ? 'o5' : 'asr',
+    route: value.route === 'o5' || value.route === 'livepilot' ? value.route : 'asr',
+    ...(value.screenshot === 'off' || value.screenshot === 'auto' || value.screenshot === 'always' ? { screenshot: value.screenshot } : {}),
     helper: value.helper === true,
     accessibility,
     llmConfigured: value.llmConfigured === true,
@@ -112,7 +116,7 @@ export function cuaMissingPermissions(status: CuaStatus): Array<'accessibility' 
   const perms = status.permissions;
   const missing: Array<'accessibility' | 'screen_recording'> = [];
   if ((perms?.accessibility ?? status.accessibility) === false) missing.push('accessibility');
-  if (perms?.screen_recording === false) missing.push('screen_recording');
+  if (perms?.screen_recording === false && !(status.route === 'livepilot' && (status.screenshot === 'off' || status.screenshot === 'auto'))) missing.push('screen_recording');
   return missing;
 }
 
@@ -130,7 +134,7 @@ export function cuaStartBlocker(status: CuaStatus): string | undefined {
   if ((perms?.accessibility ?? status.accessibility) === false) {
     return '未授予「辅助功能」权限：到 系统设置 › 隐私与安全性 › 辅助功能 打开 CPM-o Desktop，然后重新打开应用';
   }
-  if (perms?.screen_recording === false) {
+  if (cuaMissingPermissions(status).includes('screen_recording')) {
     return '未授予「屏幕录制」权限：到 系统设置 › 隐私与安全性 › 屏幕录制 打开 CPM-o Desktop，然后重新打开应用';
   }
   if (!status.helper && reason !== undefined) return reason;
@@ -143,6 +147,18 @@ export function cuaStartBlocker(status: CuaStatus): string | undefined {
 const CUA_ACTION_BRIEF: Record<string, string> = {
   // 指令操作（act 行命令 / 工具调用）
   click: '点击',
+  axpress: '点击控件',
+  axfocus: '定位输入框',
+  axset: '填写内容',
+  ops_group: '连续操作',
+  double_click: '双击',
+  right_click: '右键点击',
+  key: '按键',
+  window_frame: '调整窗口',
+  window_tile: '排列窗口',
+  window_close: '关闭窗口',
+  window_min: '收起窗口',
+  window_fullscreen: '切换全屏',
   double: '双击',
   move: '移动鼠标',
   drag: '拖动',
@@ -237,6 +253,8 @@ export interface CuaView {
   steps: CuaStepLine[];
   /** 需要用户补充 / 确认的问题。 */
   ask?: string;
+  question?: { id: string; message: string; options: string[] };
+  livePilotWorking?: boolean;
   /** 模型用 say 给用户的一句提示。 */
   say?: string;
   error?: string;
@@ -262,7 +280,7 @@ export function cuaViewHasContent(view: CuaView): boolean {
 
 /** 这条指令告一段落（收尾 / 报错 / 等用户回答，且没有还在跑的步骤）：气泡开始按 bubbleSeconds 计时收起。 */
 export function cuaViewSettled(view: CuaView): boolean {
-  if (view.hearing || view.planning) return false;
+  if (view.question || view.hearing || view.planning) return false;
   if (view.steps.some((step) => step.status === 'running')) return false;
   return view.done !== undefined || view.error !== undefined || view.ask !== undefined;
 }
@@ -281,6 +299,12 @@ function forCommand(view: CuaView, commandId: string | undefined): CuaView {
 
 /** 一帧 cua.event 过视图（纯函数；认不出 / 无变化的帧原引用返回）。 */
 export function reduceCuaEvent(view: CuaView, event: CuaEvent): CuaView {
+  // Keep an actionable question until its own receipt, even while hearing the next clause.
+  if (view.question) {
+    if (event.kind === 'error' && !event.commandId) view = EMPTY_CUA_VIEW;
+    else if (event.questionId !== view.question.id) return view;
+    else if (event.kind === 'planning' || event.kind === 'done') view = EMPTY_CUA_VIEW;
+  } else if (event.questionId && event.kind !== 'ask') return view;
   switch (event.kind) {
     case 'ready':
       return view;
@@ -309,11 +333,13 @@ export function reduceCuaEvent(view: CuaView, event: CuaEvent): CuaView {
       const line: CuaStepLine = { step, label, status, ...(message !== undefined ? { message } : {}) };
       const index = base.steps.findIndex((item) => item.step === step);
       const steps = index === -1 ? [...base.steps, line].sort((a, b) => a.step - b.step) : base.steps.map((item, i) => (i === index ? { ...item, ...line } : item));
-      return { ...base, planning: false, hearing: false, steps };
+      return { ...base, planning: false, hearing: false, steps, ...(event.route === 'livepilot' ? { livePilotWorking: true } : {}) };
     }
     case 'ask': {
       const base = forCommand(view, event.commandId);
-      return { ...base, planning: false, hearing: false, ask: nonEmpty(event.message) ?? '需要你补充一下' };
+      const message = nonEmpty(event.message) ?? '需要你补充一下';
+      const question = event.questionId ? { id: event.questionId, message, options: event.options ?? [] } : undefined;
+      return { ...base, planning: false, hearing: false, ask: message, ...(question ? { question } : {}) };
     }
     case 'say': {
       const base = forCommand(view, event.commandId);
@@ -361,10 +387,16 @@ export function asCuaEvent(frame: unknown): CuaEvent | undefined {
   const event: CuaEvent = { type: CUA_MSG_EVENT, kind: value.kind as CuaEvent['kind'], ts: typeof value.ts === 'number' ? value.ts : Date.now() };
   const commandId = str('commandId');
   if (commandId !== undefined) event.commandId = commandId;
-  if (value.route === 'asr' || value.route === 'o5') event.route = value.route;
+  if (value.route === 'asr' || value.route === 'o5' || value.route === 'livepilot') event.route = value.route;
   for (const key of ['text', 'action', 'args', 'label', 'message'] as const) {
     const text = str(key);
     if (text !== undefined) event[key] = text;
+  }
+  if (event.route === 'livepilot' && typeof value.questionId === 'string' && value.questionId) {
+    event.questionId = value.questionId;
+    if (Array.isArray(value.options) && value.options.length <= 4 && value.options.every(label => typeof label === 'string' && !!label.trim())) {
+      event.options = value.options;
+    }
   }
   if (typeof value.step === 'number' && Number.isInteger(value.step) && value.step > 0) event.step = value.step;
   if (typeof value.status === 'string' && CUA_STATUSES.has(value.status)) event.status = value.status as CuaActionStatus;
@@ -385,7 +417,11 @@ export type CuaWords = typeof zhPet.cua;
 export function cuaPetStatus(phase: CuaPhase, view: CuaView, words: CuaWords = zhPet.cua): { status: PetStatus; label: string } {
   if (phase === 'off') return { status: 'idle', label: words.idle };
   if (phase === 'checking' || phase === 'connecting') return { status: 'connecting', label: words.connecting };
-  if (view.steps.some((step) => step.status === 'running')) return { status: 'tool', label: words.running };
+  // LivePilot sends short actions with observation/planning gaps. Keep the
+  // working expression between steps, but never over an ask or final receipt.
+  if (!view.done && !view.ask && !view.error && (view.livePilotWorking || view.steps.some(step => step.status === 'running'))) {
+    return { status: 'tool', label: words.running };
+  }
   if (view.planning) return { status: 'thinking', label: words.planning };
   if (view.hearing) return { status: 'listening', label: words.hearing };
   return { status: 'listening', label: words.listening };
@@ -397,9 +433,9 @@ export function cuaPetStatus(phase: CuaPhase, view: CuaView, words: CuaWords = z
  */
 export function deriveCuaPetStatus(duplex: PetStatusView, phase: CuaPhase, route: CuaRoute | undefined, view: CuaView, words: CuaWords = zhPet.cua): PetStatusView {
   if (duplex.heldByMain) return duplex;
-  // 会话 store 的报错只属于 o5 路线（asr 路线不经 store：开着时不让上一次 o5 留下的报错盖住进度）
-  if (duplex.status === 'error' && (phase === 'off' || route === 'o5')) return duplex;
-  if (route === 'o5' && duplex.active && duplex.status === 'connecting') return duplex;
+  // 会话 store 的报错只属于语音模型路线（asr 路线不经 store：开着时不让上一次 o5 留下的报错盖住进度）
+  if (duplex.status === 'error' && (phase === 'off' || route === 'o5' || route === 'livepilot')) return duplex;
+  if ((route === 'o5' || route === 'livepilot') && duplex.active && duplex.status === 'connecting') return duplex;
   const { status, label } = cuaPetStatus(phase, view, words);
   return { status, label, active: phase !== 'off' || duplex.active, heldByMain: false };
 }
@@ -419,6 +455,7 @@ export function cuaDoneText(view: CuaView, words: CuaWords = zhPet.cua): string 
 /** 指令进度的一行摘要（圆球字幕只有一行：错误 > 提问 > 在跑的一步 > 规划中 > 收尾 > 最后一步 > 指令 > 临时字）。 */
 export function cuaCaption(view: CuaView, words: CuaWords = zhPet.cua): string {
   if (view.error !== undefined) return view.error;
+  if (view.question) return '等你回复 · 也可以直接说';
   if (view.ask !== undefined) return view.ask;
   if (view.say !== undefined) return view.say;
   const running = view.steps.find((step) => step.status === 'running');
@@ -457,8 +494,8 @@ export interface CuaAudioLinkOptions {
   /** 通道阶段变化（connecting → listening；结束 = off，带原因则是异常结束）。 */
   onPhase(phase: 'connecting' | 'listening' | 'off', reason?: string): void;
   createSocket?: () => CuaSocket;
-  openMic?: (onChunk: (pcm16: Int16Array) => void) => Promise<WakeMic>;
-  /** 选中的输入设备（缺省跟随系统默认；openMic 注入时不用）。 */
+  openMic?: (onChunk: (pcm16: Int16Array) => void, deviceId?: string) => Promise<WakeMic>;
+  /** 选中的输入设备（缺省跟随系统默认）。 */
   deviceId?: () => string | undefined;
 }
 
@@ -507,9 +544,14 @@ export class CuaAudioLink {
   private socket: CuaSocket | null = null;
   private mic: WakeMic | null = null;
   private closed = false;
+  private micRequest = 0;
 
   constructor(options: CuaAudioLinkOptions) {
     this.options = options;
+  }
+
+  readLevel(): number {
+    return this.socket?.readyState === SOCKET_OPEN ? this.mic?.readLevel?.() ?? 0 : 0;
   }
 
   get open(): boolean {
@@ -545,29 +587,41 @@ export class CuaAudioLink {
     socket.onerror = () => {
       // 随后必有 close：在 close 里统一处理
     };
-    void this.openMic(socket, () => opened);
+    void this.openMic(socket, this.options.deviceId?.());
   }
 
-  private async openMic(socket: CuaSocket, isOpen: () => boolean): Promise<void> {
+  /** 只换裸采集，不重连 /ws/cua（断开会取消正在执行的指令）。 */
+  async switchMic(deviceId: string | undefined): Promise<void> {
+    if (this.socket && this.mic) await this.openMic(this.socket, deviceId);
+  }
+
+  private async openMic(socket: CuaSocket, deviceId: string | undefined): Promise<void> {
+    const request = ++this.micRequest;
+    const previous = this.mic;
     let mic: WakeMic;
+    const onChunk = (pcm16: Int16Array) => {
+      if (this.socket !== socket || this.mic !== mic || socket.readyState !== SOCKET_OPEN) return;
+      if (socket.bufferedAmount > CUA_MAX_BUFFERED_BYTES) return;
+      socket.send(new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength));
+    };
     try {
-      const open = this.options.openMic ?? ((onChunk) => openRawMic(onChunk, this.options.deviceId?.()));
-      mic = await open((pcm16) => {
-        if (this.socket !== socket || socket.readyState !== SOCKET_OPEN) return;
-        if (socket.bufferedAmount > CUA_MAX_BUFFERED_BYTES) return;
-        socket.send(new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength));
-      });
+      // 启动时允许断开的设备回退系统默认；手动切换必须命中目标，失败保留旧流。
+      if (this.options.openMic) mic = await this.options.openMic(onChunk, deviceId);
+      else if (previous === null) mic = await openRawMic(onChunk, deviceId);
+      else mic = await createMicCapture(onChunk, { raw: true, ...(deviceId ? { deviceId } : {}) });
     } catch (cause) {
-      if (this.socket === socket) this.finish(isPermissionError(cause) ? '没有麦克风权限：在系统设置里允许后重试' : `打不开麦克风：${cause instanceof Error ? cause.message : String(cause)}`);
+      if (this.socket !== socket || request !== this.micRequest) return;
+      if (previous !== null) throw cause;
+      this.finish(isPermissionError(cause) ? '没有麦克风权限：在系统设置里允许后重试' : `打不开麦克风：${cause instanceof Error ? cause.message : String(cause)}`);
       return;
     }
-    // 开麦克风期间已结束：立即放掉，不留一个没人管的麦克风
-    if (this.socket !== socket) {
+    if (this.socket !== socket || request !== this.micRequest) {
       mic.close();
       return;
     }
     this.mic = mic;
-    if (isOpen()) this.options.onPhase('listening');
+    previous?.close();
+    if (previous === null && socket.readyState === SOCKET_OPEN) this.options.onPhase('listening');
   }
 
   /** 取消正在执行的指令（通道保持，继续听）。 */

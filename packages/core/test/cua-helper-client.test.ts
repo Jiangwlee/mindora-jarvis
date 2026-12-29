@@ -34,6 +34,14 @@ describe.skipIf(!available)('CuaHelperClient (dry run)', () => {
     expect(resolveHelperBinPath(repoRoot)).toBeDefined();
   });
 
+  it('LivePilot routes observations through the signed helper and confines effects to dry run', async () => {
+    expect((await client.request('livepilot', { method: 'sys.status' })).result).toMatchObject({
+      ax: expect.any(Boolean), locked: expect.any(Boolean), group_input: expect.any(String), displays: expect.any(Array),
+    });
+    expect((await client.request('livepilot', { method: 'act.key', params: { combo: 'cmd+a' } })).result).toMatchObject({ dry: true });
+    await expect(client.request('livepilot', { method: 'ui.card', params: { card: {} } })).rejects.toThrow();
+  });
+
   it('ping', async () => {
     expect(client.running).toBe(true);
     const r = await client.request<{ pong: boolean }>('ping');

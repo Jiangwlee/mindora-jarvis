@@ -34,9 +34,10 @@ import {
 } from './overlayState';
 import { drawInk } from './renderInk';
 import { drawCursor } from './renderCursor';
+import { drawFocus, drawKeycaps } from './renderNova';
 import { FONT_STACK, drawPill, roundRectPath, wrapText } from './canvasText';
 
-const RING_TONES: Record<RingTone, Rgba> = {
+const RING_TONES: Record<Exclude<RingTone, 'window' | 'control'>, Rgba> = {
   target: parseColor(OVERLAY_ACCENT),
   point: parseColor('#FFB454'),
   region: parseColor('#FF8F6B'),
@@ -103,6 +104,7 @@ function drawRingLabel(ctx: CanvasRenderingContext2D, ring: RingState, rect: { x
 }
 
 function drawRing(ctx: CanvasRenderingContext2D, ring: RingState, now: number, layout: OverlayLayout): void {
+  if (ring.tone === 'window' || ring.tone === 'control') return drawFocus(ctx, ring, now, layout);
   const alpha = ringOpacity(ring, now);
   if (alpha <= 0) return;
   const rect = ringRectAt(ring, now);
@@ -307,6 +309,7 @@ export function drawOverlayFrame(ctx: CanvasRenderingContext2D, state: OverlaySt
   for (const ink of state.inks) drawInk(ctx, ink, now, layout);
   for (const hint of state.hints) drawHint(ctx, hint, now, layout);
   drawCursor(ctx, state, now, layout);
+  if (state.keycap) drawKeycaps(ctx, state.keycap, now, layout);
   ctx.restore();
 }
 

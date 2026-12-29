@@ -160,6 +160,7 @@ export interface ApiRouterOptions {
   perception?: PerceptionGateway;
   /** 桌宠「只操作电脑」网关（由 core 注入；缺省时 GET /cua/status 返回 503、/ws/cua 回 error 帧）。 */
   cua?: CuaGateway;
+  prepareLivePilot?: (enabled: boolean) => void;
   /** 会话外感知通道（/ws/perception）此刻有没有一路在喂（index.ts 接 perception-feed armedCount；缺省时 /perception/status 不带 wakeFeed）。 */
   perceptionFeedArmed?: () => boolean;
   /** 语音转写网关（本机模型下载 / 状态；由 core 注入；缺省时 /asr 路由返回 503，体检按配置粗查）。 */
@@ -507,6 +508,14 @@ export function createApiRouter(options: ApiRouterOptions = {}): Router {
   registerSessionRotationRoutes(router, options.sessionRotation);
   registerPerceptionRoutes(router, options.perception, options.perceptionFeedArmed);
   // 桌宠「只操作电脑」可用性：路线、辅助进程 / 辅助功能权限、后台模型 key、本机语音模型
+  router.post('/cua/prepare', (req, res) => {
+    try {
+      options.prepareLivePilot?.(req.body?.enabled === true);
+      res.json(ok({}));
+    } catch {
+      res.status(HTTP_SERVICE_UNAVAILABLE).json(fail('语音预热不可用，开始会话时将正常连接', API_CODE.INTERNAL));
+    }
+  });
   router.get('/cua/status', (_req, res) => {
     if (options.cua === undefined) {
       res.status(HTTP_SERVICE_UNAVAILABLE).json(fail('指令操作插件未装载', API_CODE.INTERNAL));

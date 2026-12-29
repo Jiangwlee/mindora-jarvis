@@ -5,7 +5,7 @@
  * 只有真实链路：语音模型未配置或连不上时，session.state 带 error + errorKind 如实报错，不回落。
  */
 import { z } from 'zod';
-import { cuaEventSchema } from './cua';
+import { cuaAnswerMessageSchema, cuaEventSchema } from './cua';
 import { sessionRotationMessageSchema } from './rotation';
 import { OUTPUT_SAMPLE_RATE } from './constants';
 import { brainTaskMessageKindSchema, brainTaskProgressSchema, brainTaskToolRefSchema, cancelReasonSchema } from './admin-write';
@@ -282,6 +282,7 @@ export const interactionClientMessageSchema = z.discriminatedUnion('type', [
   sessionStartMessageSchema,
   sessionEndMessageSchema,
   textInputMessageSchema,
+  cuaAnswerMessageSchema,
   promptResponseMessageSchema,
   clientLocationResultMessageSchema,
   clientOpenUrlResultMessageSchema,

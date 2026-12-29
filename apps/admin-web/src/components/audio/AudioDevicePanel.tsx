@@ -21,11 +21,12 @@ import { useSessionPrefs, type EchoCancelPref } from '../../store/sessionPrefs';
 import { useInteractionSessionStore } from '../../store/interactionSession';
 import { BORDER_SUBTLE, TEXT_SECONDARY } from '../../theme/tokens';
 import { VuMeter } from '../VuMeter';
+import { audioDeviceOptions, FOLLOW_SYSTEM } from './deviceOptions';
+
+export { audioDeviceOptions, FOLLOW_SYSTEM };
 
 type Words = Messages['audio'];
 
-/** 下拉里「跟随系统默认」的取值（真设备 id 不会是这个）。 */
-export const FOLLOW_SYSTEM = '__system__';
 const PANEL_WIDTH = 320;
 const ALERT_STYLE = { padding: '6px 10px', fontSize: 12 } as const;
 
@@ -33,26 +34,6 @@ const ALERT_STYLE = { padding: '6px 10px', fontSize: 12 } as const;
 export function formatAudioDevice(device: CurrentAudioDevice | undefined, words: Words, fallback: string): string {
   if (device === undefined) return fallback;
   return device.transport !== undefined ? words.current.withTransport(device.name, words.transport[device.transport]) : device.name;
-}
-
-/** 下拉选项：跟随系统默认（带系统默认设备名）+ 设备（没名字时「麦克风 N」）+ 选中了但没连上的那个（禁用）。 */
-export function audioDeviceOptions(input: {
-  devices: readonly AudioDeviceOption[];
-  selected: string | undefined;
-  selectedLabel: string | undefined;
-  systemDefaultName: string | undefined;
-  words: Words['input'] | Words['output'];
-  notConnected: (name: string) => string;
-}): Array<{ value: string; label: string; disabled?: boolean }> {
-  const { words } = input;
-  const options: Array<{ value: string; label: string; disabled?: boolean }> = [
-    { value: FOLLOW_SYSTEM, label: input.systemDefaultName !== undefined ? words.followSystemWith(input.systemDefaultName) : words.followSystem },
-    ...input.devices.map((device, index) => ({ value: device.deviceId, label: device.label !== '' ? device.label : words.deviceN(index + 1) })),
-  ];
-  if (input.selected !== undefined && !input.devices.some((device) => device.deviceId === input.selected)) {
-    options.push({ value: input.selected, label: input.notConnected(input.selectedLabel !== undefined && input.selectedLabel !== '' ? input.selectedLabel : input.selected), disabled: true });
-  }
-  return options;
 }
 
 function meterCaption(meter: MicLevelMeter, words: Words['input']): string {

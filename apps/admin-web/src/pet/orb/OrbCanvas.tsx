@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { usePetDrag, type PetDragOptions, type PetDragTarget } from '../gestures';
 import type { PetStatus } from '../status';
+import { Nova, novaHit } from './Nova';
 
 interface Props extends Omit<PetDragOptions, 'canvasRef' | 'wrapRef' | 'targetRef'> {
   status: PetStatus;
@@ -12,6 +13,9 @@ interface Props extends Omit<PetDragOptions, 'canvasRef' | 'wrapRef' | 'targetRe
   followRange: number;
   showHitArea: boolean;
   size: number;
+  nova?: boolean;
+  asking: boolean;
+  readInput(): number;
 }
 
 function clipFor(status: PetStatus, muted: boolean, heldByMain: boolean) {
@@ -52,7 +56,7 @@ function OrbArt({ clip }: { clip: ReturnType<typeof clipFor> | 'still' }) {
   return <img key={cycle} className="orb-art" data-still={clip === 'still'} src={`/pet/orb-art/${name}.webp`} alt="" draggable={false} />;
 }
 
-export function OrbCanvas({ status, muted, heldByMain, reduceMotion, followMouse, followRange, showHitArea, size, ...drag }: Props): JSX.Element {
+export function OrbCanvas({ status, muted, heldByMain, reduceMotion, followMouse, followRange, showHitArea, size, nova, asking, readInput, ...drag }: Props): JSX.Element {
   const { pointer, shell } = drag;
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -60,7 +64,7 @@ export function OrbCanvas({ status, muted, heldByMain, reduceMotion, followMouse
   const clip = reduceMotion ? 'still' : clipFor(status, muted, heldByMain);
   const radius = Math.min(size / 2, size * 0.42 + 5);
   targetRef.current = {
-    hitTest: (x, y) => size > 0 && Math.hypot(x - size / 2, y - size / 2) <= radius,
+    hitTest: (x, y) => nova ? novaHit(x, y, size) : size > 0 && Math.hypot(x - size / 2, y - size / 2) <= radius,
     charExtent: () => ({ left: 0, right: size }),
     tapFeedback: () => {
       if (!reduceMotion) canvasRef.current?.animate([{ scale: '1' }, { scale: '0.94' }, { scale: '1' }], { duration: 200 });
@@ -80,6 +84,22 @@ export function OrbCanvas({ status, muted, heldByMain, reduceMotion, followMouse
       if (bridge.hitPet === hit) bridge.hitPet = null;
     };
   }, [pointer]);
+
+  // A transparent native panel may be click-through before WebKit sees :hover.
+  // Keep the picker open while crossing the gap between the orb and its controls.
+  useEffect(() => {
+    const target = canvasRef.current;
+    const stage = target?.closest('.pet-stage');
+    if (!target || !stage || !nova) return undefined;
+    const off = shell.onCursor((sx, sy, wx, wy) => {
+      const rect = target.getBoundingClientRect();
+      const dx = sx - wx - rect.left - rect.width / 2;
+      const dy = sy - wy - rect.top;
+      const near = Math.abs(dx) <= Math.max(rect.width / 2 + 12, 85) && dy >= -10 && dy < rect.height + 50;
+      stage.toggleAttribute('data-near', near);
+    });
+    return () => { off(); stage.removeAttribute('data-near'); };
+  }, [nova, shell]);
 
   useEffect(() => {
     const target = canvasRef.current;
@@ -102,8 +122,11 @@ export function OrbCanvas({ status, muted, heldByMain, reduceMotion, followMouse
   usePetDrag({ ...drag, canvasRef, wrapRef, targetRef });
   return (
     <div className="pet-canvas-wrap orb-canvas-wrap" ref={wrapRef}>
-      <div ref={canvasRef} className="orb-target" style={{ width: size, height: size }}>
-        <OrbArt key={clip} clip={clip} />
+      <div ref={canvasRef} className="orb-target" style={{ width: size, height: size }}
+        role="button" tabIndex={0} aria-label={heldByMain ? '显示主窗口' : status === 'idle' ? '开始会话' : '切换会话状态'}
+        onKeyDown={e => { if (!e.repeat && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); drag.onTap(); } }}
+        onClick={e => { if (e.detail === 0) drag.onTap(); }}>
+        {nova ? <Nova status={status} muted={muted || heldByMain} asking={asking} readInput={readInput} /> : <OrbArt key={clip} clip={clip} />}
         {showHitArea && <div className="hit-debug hit-debug-hit hit-debug-circle" style={{ display: 'block', inset: size / 2 - radius }} data-size={Math.round(radius * 2)} />}
       </div>
     </div>

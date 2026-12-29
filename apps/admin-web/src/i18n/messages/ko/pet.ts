@@ -3,6 +3,7 @@ import type { pet as zh } from '../zh-CN/pet';
 import type { Shape } from '../zh-CN';
 
 export const pet: Shape<typeof zh> = {
+  allowMic: '기기 목록을 보려면 마이크 허용',
   wake: {
     armed: '대기 중 · 이름을 부르세요',
     kwsUnavailable: '대기 중 · 웨이크 워드 꺼짐',

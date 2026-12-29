@@ -46,6 +46,7 @@ export * from './ink';
 // ─── 状态形状 ────────────────────────────────────────────────
 
 export interface PresenceState {
+  style?: 'nova';
   on: boolean;
   state: CuaOverlayState;
   label?: string;
@@ -74,7 +75,7 @@ export interface CursorState {
   label?: string;
 }
 
-export type RingTone = 'target' | 'point' | 'region';
+export type RingTone = 'target' | 'point' | 'region' | 'window' | 'control';
 
 export interface RingState {
   id: string;
@@ -108,6 +109,7 @@ export interface HintState {
 }
 
 export interface OverlayState {
+  keycap?: Point & { keys: string[]; since: number };
   presence: PresenceState;
   cursor: CursorState | null;
   rings: RingState[];
@@ -125,6 +127,7 @@ export const RING_FADE_MS = 400;
 export const HINT_APPEAR_MS = 250;
 export const HINT_FADE_MS = 300;
 export const HINT_DEFAULT_TTL_MS = 6000;
+export const KEYCAP_MS = 1150;
 
 /** 光标手势的可见总时长（含淡出段；毫秒）。 */
 export const GESTURE_DURATIONS: Record<CuaCursorMode, number> = {
@@ -306,6 +309,7 @@ export function hintExpired(hint: HintState, now: number): boolean {
 // ─── 过期清理 / 是否需要继续跑动画 ────────────────────────────
 
 export function pruneExpired(state: OverlayState, now: number): OverlayState {
+  if (state.keycap && now - state.keycap.since >= KEYCAP_MS) state = { ...state, keycap: undefined };
   const rings = state.rings.filter((ring) => !ringExpired(ring, now));
   const hints = state.hints.filter((hint) => !hintExpired(hint, now));
   const inks = state.inks.filter((item) => !inkExpired(item, now));
@@ -341,7 +345,8 @@ export function applyOverlayEvent(state: OverlayState, event: CuaOverlayEvent, n
         if (!state.presence.on && state.rings.length === 0 && state.hints.length === 0 && state.inks.length === 0) return state;
         return {
           ...state,
-          presence: { on: false, state: event.state ?? state.presence.state, since: now },
+          presence: { on: false, state: event.state ?? state.presence.state, since: now, style: state.presence.style },
+          keycap: undefined,
           rings: [],
           hints: [],
           inks: [],
@@ -354,22 +359,38 @@ export function applyOverlayEvent(state: OverlayState, event: CuaOverlayEvent, n
       if (event.label !== undefined) label = event.label;
       const presence: PresenceState = {
         on: true,
+        ...(event.style ? { style: event.style } : {}),
         state: nextState,
         since: stateChanged ? now : state.presence.since,
         ...(label !== undefined ? { label } : {}),
       };
       let cursor = state.cursor;
-      if (!wasOn || cursor === null) {
+      if (event.style === 'nova') {
+        if (!wasOn) cursor = null;
+      } else if (!wasOn || cursor === null) {
         const dock = dockPoint(layout);
         cursor = { from: dock, to: dock, control: dock, start: now, duration: 0, mode: 'move', gestureStart: now };
       }
       return { ...state, presence, cursor };
     }
+    case 'keycap': {
+      const pos = globalToLocal(layout, event.x, event.y);
+      if (!state.presence.on) return state;
+      return { ...state, keycap: { ...pos, keys: event.keys, since: now } };
+    }
     case 'cursor': {
       const target = globalToLocal(layout, event.x, event.y);
-      const from = state.cursor !== null ? cursorPointAt(state.cursor, now) : dockPoint(layout);
+      const nova = state.presence.style === 'nova';
+      const previous = state.cursor;
+      const from = previous !== null ? cursorPointAt(previous, now) : nova ? target : dockPoint(layout);
+      if (nova && previous?.mode === 'drag' && previous.x2 !== undefined && previous.y2 !== undefined) {
+        const t = layout.reduceMotion ? 1 : easeOutCubic(clamp01((now - previous.gestureStart) / 420));
+        from.x = lerp(from.x, previous.x2, t);
+        from.y = lerp(from.y, previous.y2, t);
+      }
       const reduce = layout.reduceMotion;
-      const duration = reduce ? 0 : cursorFlightDurationMs(from, target);
+      // Grouped AX presses can arrive 120ms apart. Stay on the current target.
+      const duration = reduce ? 0 : nova ? Math.min(135, Math.hypot(from.x - target.x, from.y - target.y) * .55) : cursorFlightDurationMs(from, target);
       const control = reduce ? { x: (from.x + target.x) / 2, y: (from.y + target.y) / 2 } : cursorArcControl(from, target);
       const cursor: CursorState = {
         from,
@@ -403,8 +424,7 @@ export function applyOverlayEvent(state: OverlayState, event: CuaOverlayEvent, n
           tone: event.tone ?? existing.tone,
           createdAt: existing.createdAt,
           updatedAt: now,
-          from,
-          moveStart: now,
+          ...(!layout.reduceMotion && event.tone !== 'control' ? { from, moveStart: now } : {}),
           ...(label !== undefined ? { label } : {}),
           ...(step !== undefined ? { step } : {}),
           ...(ttlMs !== undefined ? { ttlMs } : {}),
@@ -473,8 +493,8 @@ export function applyOverlayEvent(state: OverlayState, event: CuaOverlayEvent, n
       return state.inks.length === 0 ? state : { ...state, inks: [] };
     }
     case 'clear': {
-      if (state.rings.length === 0 && state.hints.length === 0 && state.inks.length === 0) return state;
-      return { ...state, rings: [], hints: [], inks: [] };
+      if (!state.keycap && state.rings.length === 0 && state.hints.length === 0 && state.inks.length === 0) return state;
+      return { ...state, keycap: undefined, rings: [], hints: [], inks: [] };
     }
     default:
       return state;

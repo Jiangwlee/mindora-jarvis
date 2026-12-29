@@ -1106,6 +1106,15 @@ verify_runtime() {
   local root="$1" label="$2" py="$1/runtime/python/bin/python3" v
   [ -x "${py}" ] || die "${label}：没有 runtime/python/bin/python3"
   calc_check "${py}" "${root}/packages/core/dist/plugins/brain/calculate-worker.py" "${label}"
+  if [ "${TARGET_OS}" = "darwin" ]; then
+    (cd "${root}/packages/core/dist/plugins/cua" && "${py}" -E -s -B -c '
+from pathlib import Path
+from livepilot.worker import Session
+from livepilot.planner import Planner, planner_tools
+assert Planner(None, None, None, None).system and planner_tools()
+assert Path("livepilot/o5_task_livepilot.md").is_file() and Path("livepilot/delegate.json").is_file()
+') || die "${label}：LivePilot 执行进程或提示词缺失"
+  fi
   "${py}" -I -c 'import ssl, sqlite3, ctypes, zoneinfo, decimal, lzma, bz2, zlib, hashlib, json, uuid, readline, dateutil.relativedelta; zoneinfo.ZoneInfo("Asia/Shanghai")' \
     || die "${label}：内置 Python 缺标准库模块"
   v="$("${NODE22}" "${root}/runtime/npm/bin/npm-cli.js" --version 2>/dev/null)" || die "${label}：npm 跑不起来"

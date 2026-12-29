@@ -1121,3 +1121,58 @@ body {
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
 }
+
+/* 输入设备选择器独立于静音按钮，面板不受气泡区 overflow/zoom 影响。 */
+.pet-mic-picker { cursor: pointer; padding: 4px 8px; font-size: 13px; }
+.pet-mic-picker .anticon-down { font-size: 9px; }
+.pet-mic-picker:is(:hover, [aria-expanded='true']) { border-color: var(--accent); color: var(--bubble-fg); }
+.pet-root[data-renderer='orb'] .pet-chips { align-self: center; }
+.pet-mic-panel { --accent: #0a70da; width: min(272px, calc(100vw - 8px)); padding: 6px; }
+.pet-mic-panel > * { flex: none; }
+.pet-mic-heading { display: flex; align-items: center; padding: 0 2px 4px 9px; }
+.pet-mic-heading strong { flex: 1; }
+.pet-mic-heading button { color: var(--caption); border: 0; background: none; padding: 6px; cursor: pointer; }
+.pet-mic-heading button:hover { color: var(--bubble-fg); }
+.pet-mic-panel meter { width: calc(100% - 16px); margin: 0 8px 5px; }
+.pet-mic-panel .pet-menu-item { min-height: 30px; white-space: normal; }
+.pet-mic-name { overflow-wrap: anywhere; }
+.pet-mic-panel small { color: var(--danger-ink); padding: 5px 9px; overflow-wrap: anywhere; }
+
+/* Keep the reply bar within reach in either orientation, even for a long question. */
+.pet-root .pet-overlay .cua-question {
+  flex: 0 1 auto;
+  min-height: 124px;
+  max-height: 222px;
+  max-width: 328px;
+  align-self: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  border-color: rgba(126, 116, 234, .34);
+  box-shadow: 0 4px 12px rgba(36, 28, 86, .13);
+  --accent: #6154d9;
+}
+.cua-question-scroll { overflow-y: auto; overscroll-behavior: contain; }
+.cua-question .pet-card-head { justify-content: space-between; }
+.cua-question .pet-card-head span::before {
+  content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px;
+  border-radius: 50%; background: linear-gradient(125deg, #56c9fe, #8965fa);
+}
+.cua-question .pet-card-head button {
+  padding: 2px; border: 0; color: var(--caption); background: transparent; font-size: 12px; cursor: pointer;
+}
+.cua-question-actions { display: flex; gap: 8px; }
+.cua-question .cua-question-actions button:first-child { color: var(--bubble-fg); font-weight: 600; }
+.cua-question .cua-question-actions button:first-child:hover { text-decoration: underline; }
+.cua-question .cua-question-actions button:last-child:hover { color: var(--danger-ink); }
+.cua-question .pet-card-body { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cua-question .prompt-options { margin-top: 8px; gap: 5px; }
+.cua-question .prompt-option {
+  max-width: 100%; padding: 5px 9px; border-radius: 10px; gap: 6px;
+  font-size: 12px; text-align: left; overflow-wrap: anywhere;
+}
+.cua-question .prompt-option span { color: var(--caption); font-variant-numeric: tabular-nums; }
+.cua-question .prompt-option:hover { color: white; background: var(--accent); }
+.cua-question .prompt-option:hover span { color: inherit; }
+.cua-question .prompt-input input { border-radius: 9px; padding: 7px 9px; }
+.cua-question .btn-primary { padding: 7px 12px; border-radius: 9px; }

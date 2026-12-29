@@ -14,6 +14,7 @@ import type { SystemAudioDevice, SystemAudioDevicesResult } from '@cpmo/protocol
 import {
   AUDIO_DEVICE_PREFS_KEY,
   cleanDeviceLabel,
+  isBlackHoleInput,
   listAudioDevices,
   loadAudioDevicePrefs,
   planMicDeviceChange,
@@ -338,3 +339,17 @@ function selection(partial: Partial<AudioDeviceSelection> = {}): AudioDeviceSele
     ...partial,
   };
 }
+
+describe('BlackHole 原始采集', () => {
+  const prefs = { micDevices: [], micDeviceId: 'bh', micDeviceLabel: 'BlackHole 2ch' };
+  it('首次授权前同 id 用已记住的名称，回退到系统默认或其他设备不沿用', () => {
+    expect(isBlackHoleInput('bh', prefs)).toBe(true);
+    expect(isBlackHoleInput(undefined, prefs)).toBe(false);
+    expect(isBlackHoleInput('usb', prefs)).toBe(false);
+  });
+  it('切换、重新插入及设备 id 变更时以当前枚举为准', () => {
+    const devices = [{ deviceId: 'bh', label: 'AirPods' }, { deviceId: 'new', label: 'BlackHole 16ch (Virtual)' }];
+    expect(isBlackHoleInput('bh', { ...prefs, micDevices: devices })).toBe(false);
+    expect(isBlackHoleInput('new', { ...prefs, micDevices: devices })).toBe(true);
+  });
+});

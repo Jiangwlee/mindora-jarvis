@@ -706,12 +706,14 @@ async function runServer(prepared: PreparedEnvironment, watchStdin: boolean, pro
   let startPromise: Promise<StartedServer> | undefined;
   let appearanceAnnouncer: AppearanceAnnouncer | undefined;
   let petAnnouncer: PetAnnouncer | undefined;
+  let overlayHost: ReturnType<typeof spawn> | undefined;
 
   const shutdown = (code: number, reason: string): void => {
     if (shuttingDown) return;
     shuttingDown = true;
     appearanceAnnouncer?.stop();
     petAnnouncer?.stop();
+    overlayHost?.stdin?.end();
     log(`退出（${reason}）`);
     const hard = setTimeout(() => {
       log(`优雅退出超过 ${SHUTDOWN_GRACE_MS / 1000}s，强制退出`);
@@ -767,6 +769,15 @@ async function runServer(prepared: PreparedEnvironment, watchStdin: boolean, pro
   }
   if (shuttingDown) return; // 启动期间壳已经没了：shutdown 会关掉刚起来的服务
   progress.finish(); // 最后一个阶段（监听端口）到此结束，ready 行紧随其后
+  // Older development shells have no fullscreen overlay windows. Match the
+  // sidecar's lifetime via stdin EOF, including unexpected parent exit.
+  if (process.platform === 'darwin' && process.env.CPM_DEV_OVERLAY_HOST === '1') {
+    const bin = path.join(envValue('CPM_DESKTOP_RESOURCES') ?? '', 'desktop/cua-helper/bin/cpm-overlay-host');
+    if (path.isAbsolute(bin) && fs.existsSync(bin)) {
+      overlayHost = spawn(bin, [String(started.port)], { stdio: ['pipe', 'inherit', 'inherit'], env: { HOME: os.homedir() } });
+      overlayHost.on('error', e => log(`无法启动开发版覆盖层 ${e.message}`));
+    } else log('未找到开发版覆盖层，请运行 bash desktop/dev/build-overlay-host.sh');
+  }
   if (started.port !== port) log(`端口 ${port} 被占用，改用 ${started.port}（界面偏好按端口存储，本次可能是默认布局）`);
   log(`家目录 ${prepared.home}；数据 ${process.env.CPM_DATA_DIR}；配置 ${process.env.CPM_CONFIG_FILE}；界面 ${prepared.webDist}`);
   const shellFeatures = envValue('CPM_DESKTOP_SHELL_FEATURES');

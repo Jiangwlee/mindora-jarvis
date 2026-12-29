@@ -1,11 +1,11 @@
 /**
- * 桌宠「指令操作（CUA）」模式的协议：两种控制方式共用一套事件与网关。
+ * 桌宠「指令操作（CUA）」模式的协议：三种控制方式共用一套事件与网关。
  *
  * - 路线 asr（后台指令模型直接控制）：桌宠麦克风 → /ws/cua（二进制 16k PCM16）→ core cua 插件本机 VAD + 流式 ASR
  *   （说话中就提前调指令模型）→ 指令模型用 act / find / check / say / draw 规划 → 本机辅助进程执行；
  * - 路线 o5（MiniCPM-o 5.5 控制 / Freefall 模式）：桌宠开交互会话（session.start.surface='cua'，带视频）→ MiniCPM-o 5.5 实时听 + 看屏幕，
  *   直接调用 act / find / check / say / draw 工具控制电脑（core cua 插件只负责定位与执行，不再转交后台模型）；
- * - 两条路线都把进度经 `cua.event` 帧推给桌宠：asr 路线走 /ws/cua 下行，o5 路线走 /ws/interaction 下行（同一形状）。
+ * - livepilot 路线使用纯音频前台委派，后台独立观察与执行。三条路线都把进度经 `cua.event` 帧推给桌宠：asr 路线走 /ws/cua 下行，o5 路线走 /ws/interaction 下行（同一形状）。
  *
  * 指令模式的模型（配置 cua.llmEndpoint / cua.llmModel / cua.llmApiKey）与后台任务模型（brain）分开设置：
  * asr 路线用它规划，o5 路线用它做元素定位 / 核验（grounding / check）。动作由本机原生辅助进程执行（desktop/cua-helper）。
@@ -13,7 +13,7 @@
 import { z } from 'zod';
 
 /** 桌宠 CUA 模式的意图来源。 */
-export const CUA_ROUTES = ['asr', 'o5'] as const;
+export const CUA_ROUTES = ['asr', 'o5', 'livepilot'] as const;
 export type CuaRoute = (typeof CUA_ROUTES)[number];
 
 /** asr 路线的音频端点（二进制帧 = 16kHz mono PCM16 LE；文本帧 = CuaClientMessage）。 */
@@ -56,6 +56,7 @@ export const cuaOverlayEventSchema = z.discriminatedUnion('kind', [
   z.object({
     type: z.literal('cua.overlay'),
     kind: z.literal('presence'),
+    style: z.literal('nova').optional(),
     on: z.boolean(),
     state: z.enum(CUA_OVERLAY_STATES).optional(),
     label: z.string().max(120).optional(),
@@ -84,9 +85,15 @@ export const cuaOverlayEventSchema = z.discriminatedUnion('kind', [
     h: finite,
     label: z.string().max(120).optional(),
     step: z.number().int().min(1).max(99).optional(),
-    tone: z.enum(['target', 'point', 'region']).optional(),
+    tone: z.enum(['target', 'point', 'region', 'window', 'control']).optional(),
     ttlMs: z.number().nonnegative().optional(),
     ts: tsNum,
+  }),
+  z.object({
+    type: z.literal('cua.overlay'),
+    kind: z.literal('keycap'),
+    keys: z.array(z.string().min(1).max(16)).min(1).max(6),
+    x: finite, y: finite, ts: tsNum,
   }),
   z.object({
     type: z.literal('cua.overlay'),
@@ -178,6 +185,19 @@ export type CuaEventKind = (typeof CUA_EVENT_KINDS)[number];
 export const CUA_ACTION_STATUSES = ['running', 'done', 'failed', 'skipped'] as const;
 export type CuaActionStatus = (typeof CUA_ACTION_STATUSES)[number];
 
+/** LivePilot replies never enter the voice model as a fresh instruction. */
+export const cuaAnswerMessageSchema = z.object({
+  type: z.literal('cua.answer'),
+  questionId: z.string().uuid(),
+  reply: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('option'), index: z.number().int().min(0).max(3) }).strict(),
+    z.object({ kind: z.literal('text'), text: z.string().trim().min(1).max(400) }).strict(),
+    z.object({ kind: z.literal('skip') }).strict(),
+    z.object({ kind: z.literal('cancel') }).strict(),
+  ]),
+});
+export type CuaAnswerMessage = z.infer<typeof cuaAnswerMessageSchema>;
+
 export const cuaEventSchema = z.object({
   type: z.literal('cua.event'),
   kind: z.enum(CUA_EVENT_KINDS),
@@ -195,6 +215,9 @@ export const cuaEventSchema = z.object({
   /** done：是否全部成功；error / ask：原因或问题。 */
   ok: z.boolean().optional(),
   message: z.string().optional(),
+  /** Only resumable asks carry a question id. Echo it when clearing the prompt. */
+  questionId: z.string().uuid().optional(),
+  options: z.array(z.string().min(1).max(80)).max(4).optional(),
   /** 毫秒耗时（action = 本步执行；done = 从定稿到收尾）。 */
   ms: z.number().nonnegative().optional(),
   /** 时延拆分（done 帧带）：说完 → 定稿、定稿 → 首个动作可执行、是否命中提前规划。 */
@@ -250,6 +273,7 @@ export interface CuaAudioSessionOptions {
 export interface CuaStatusView {
   enabled: boolean;
   route: CuaRoute;
+  screenshot?: 'off' | 'auto' | 'always';
   helper: boolean;
   accessibility: boolean | null;
   llmConfigured: boolean;

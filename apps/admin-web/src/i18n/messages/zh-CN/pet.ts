@@ -5,6 +5,7 @@
  * 以本包为缺省参数，保证不传文案时行为与中文版一字不差。
  */
 export const pet = {
+  allowMic: '允许使用麦克风以显示设备',
   /**
    * 喊名字开始对话（配置 pet.wakeToTalk，契约 docs/desktop-pet.md §11）：开着且待机时状态条的写法——
    * armed = 麦克风开着在等唤醒词（也是「麦克风为什么一直亮着」的交代）；kwsUnavailable = 服务端唤醒词引擎没在跑

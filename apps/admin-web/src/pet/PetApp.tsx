@@ -20,7 +20,7 @@ import { updateConfigNamespace } from '../api/admin';
 import { ApiError } from '../api/http';
 import { useConfig } from '../hooks/useConfig';
 import { useMessages } from '../i18n/messages';
-import { selectFollowing, useInteractionSessionStore } from '../store/interactionSession';
+import { readSessionMicLevel, selectFollowing, sendCuaAnswer, useInteractionSessionStore } from '../store/interactionSession';
 import { usePrompts } from '../store/prompts';
 import {
   BrowserMenu,
@@ -36,9 +36,11 @@ import {
   TaskBadge,
   TextInput,
 } from './Bubbles';
+import { CuaQuestionCard } from './CuaQuestionCard';
 import { cuaCaption, deriveCuaPetStatus } from './cua';
 import { createPointerBridge, usePassthroughRouting, usePetContextMenu, FLIP_HYSTERESIS_PX } from './gestures';
 import { PetCanvas } from './live2d/PetCanvas';
+import { MicPicker } from './MicPicker';
 import { OrbCanvas } from './orb/OrbCanvas';
 import { selectOrbActivity } from './orb/activity';
 import { PET_SCALE_MAX, PET_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_MIN, fetchRoles, resolveRole, scaledWindowSize, type RolePackageInfo } from './roles';
@@ -393,6 +395,7 @@ export function PetApp(): JSX.Element {
   const winSize = useMemo(() => scaledWindowSize(renderer, cfg.scale, cfg.uiScale), [renderer, cfg.scale, cfg.uiScale]);
   // 圆球与两行字幕一起锚定，翻转时只交换确认卡片的位置。
   const orbMode = renderer === 'orb';
+  const nova = orbMode && activeRole?.orbArt === 'nova';
   const uiBudget = Math.round((orbMode ? 140 : 180) * (cfg.uiScale / 100));
   const captionHeight = Math.ceil(48 * cfg.uiScale / 100);
   const stageHeight = orbMode ? Math.round(winSize.petHeight * 0.72) + captionHeight + 16 : winSize.petHeight;
@@ -772,9 +775,12 @@ export function PetApp(): JSX.Element {
     ? (notice?.text ?? (cuaCaption(cua.view, messages.pet.cua) || orbLabel))
     : (notice?.text ?? (view.status === 'connecting' ? orbLabel : assistantBubble?.text.trim() || (orbActivity ? '' : orbLabel)));
   // 只操作电脑：通道在听时可以键入指令（asr = cua.text；o5 = 会话文本通道）
-  const cuaCanType = cuaMode && cua.phase === 'listening';
+  const question = cuaMode && cua.phase !== 'off' ? cua.view.question : undefined;
+  const cuaCanType = cuaMode && !question && cua.phase === 'listening';
   const sendText = cuaMode ? cua.sendText : (text: string) => useInteractionSessionStore.getState().sendText(text);
   const canType = cuaMode ? cuaCanType : view.active && textChannel && !inputPaused;
+  const mic = <MicPicker onSelect={cua.selectMic} disabled={view.heldByMain || view.status === 'connecting'} />;
+  const captionStyle = { top: 8 + orbSize, ['--orb-shift' as string]: `${hShift}px`, fontSize: 13 * cfg.uiScale / 100 };
 
   return (
     <div
@@ -785,18 +791,19 @@ export function PetApp(): JSX.Element {
       data-h-flipped={hFlipped}
       data-pet-status={view.status}
       data-renderer={orbMode ? 'orb' : 'live2d'}
+      data-nova={nova}
     >
       <div className="pet-overlay" style={{ zoom: cfg.uiScale / 100 }}>
-        {!orbMode && (
-          <div className="pet-chips">
-            <StatusChip status={view.status} label={chipLabel} accent={accent} />
-            <TaskBadge count={liveDelegations.length} accent={accent} />
-          </div>
-        )}
+        {!nova && <div className="pet-chips">
+          {mic}
+          {!orbMode && <StatusChip status={view.status} label={chipLabel} accent={accent} />}
+          {!orbMode && <TaskBadge count={liveDelegations.length} accent={accent} />}
+        </div>}
         {!orbMode && notice !== null && <NoticeBar text={notice.text} tone={notice.tone} {...(notice.dismiss !== undefined ? { onDismiss: notice.dismiss } : {})} />}
         {!orbMode && !cuaMode && <Bubble bubble={userBubble} onClose={() => setHidden((current) => ({ ...current, user: markOf(bubbles.user) }))} />}
         {!orbMode && !cuaMode && <Bubble bubble={assistantBubble} onClose={() => setHidden((current) => ({ ...current, assistant: markOf(bubbles.assistant) }))} />}
-        {!orbMode && cuaMode && <CuaFeed view={cua.view} />}
+        {!orbMode && cuaMode && !question && <CuaFeed view={cua.view} />}
+        {question && <CuaQuestionCard key={question.id} question={question} answer={sendCuaAnswer} />}
         {/* 卡片放在流式气泡之后（紧贴底部操作行）：气泡增长只向上推，卡片与按钮位置固定、好点 */}
         {endChoice !== null && (
           <EndChoiceCard
@@ -832,10 +839,13 @@ export function PetApp(): JSX.Element {
           <>
             <div className="orb-shift" ref={stageShiftRef} style={{ transform: hShift ? `translateX(${hShift}px)` : undefined }}>
               <OrbCanvas
+                nova={nova}
+                asking={!!(question || prompt || endChoice || (cuaMode && cua.view.ask && !cua.view.done))}
+                readInput={cuaMode ? cua.readInput : readSessionMicLevel}
                 shell={shell}
                 pointer={pointer}
                 status={view.status}
-                muted={muted}
+                muted={!cuaMode && muted}
                 heldByMain={view.heldByMain}
                 size={orbSize}
                 reduceMotion={reduceMotion}
@@ -851,14 +861,18 @@ export function PetApp(): JSX.Element {
                 onTap={handleTap}
               />
             </div>
-            <div className="orb-subtitle" style={{ top: 8 + orbSize, ['--orb-shift' as string]: `${hShift}px`, fontSize: 13 * cfg.uiScale / 100 }}>
-              <OrbMessageFrame
-                text={orbText}
-                activity={orbActivity}
-                error={notice?.tone === 'error'}
-                onDismiss={notice?.dismiss}
-                onSend={canType ? sendText : undefined}
-              />
+            <div className={nova ? 'nova-tools' : 'orb-subtitle'} style={captionStyle}
+              data-quiet={view.status === 'idle' && !notice && !orbActivity && chipLabel === view.label}>
+              {nova && mic}
+              <div className={nova ? 'orb-subtitle' : undefined}>
+                <OrbMessageFrame
+                  text={orbText}
+                  activity={orbActivity}
+                  error={notice?.tone === 'error'}
+                  onDismiss={notice?.dismiss}
+                  onSend={canType ? sendText : undefined}
+                />
+              </div>
             </div>
           </>
         ) : activeRole !== null ? (

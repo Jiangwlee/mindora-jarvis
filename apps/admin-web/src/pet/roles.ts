@@ -25,6 +25,7 @@ export interface RolePackageManifest {
   license?: string;
   /** 渲染器：live2d（缺省）= Live2D 模型；orb = 灵动圆球（透明 WebP 动画）。 */
   renderer?: 'live2d' | 'orb';
+  orbArt?: 'nova';
   live2d?: {
     /** 相对角色包目录的模型清单路径（Cubism 4 = *.model3.json；Cubism 2 = *.model.json）。 */
     model: string;

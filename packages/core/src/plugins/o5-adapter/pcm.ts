@@ -5,6 +5,7 @@
  */
 import {
   FLOAT32_BYTES_PER_SAMPLE,
+  INPUT_SAMPLE_RATE,
   PCM16_BYTES_PER_SAMPLE,
 } from '@cpmo/protocol';
 
@@ -82,6 +83,25 @@ export function pcm16RmsDb(pcm16: Uint8Array): number {
     count += 1;
   }
   return rmsToDb(sum, count);
+}
+
+/** Skydive uses the loudest 50 ms window, not the average over an entire second.
+ * Unknown levels must pass. Input is the final, post-processing PCM sent to O5. */
+export function isQuietAudioUnit(encoded: string): boolean {
+  const raw = Buffer.from(encoded, 'base64');
+  if (raw.length !== INPUT_SAMPLE_RATE * FLOAT32_BYTES_PER_SAMPLE) return false;
+  const samples = INPUT_SAMPLE_RATE / 20;
+  const threshold = samples * 10 ** ((-38 - 6) / 10);
+  let power = 0;
+  for (let i = 0; i < INPUT_SAMPLE_RATE; i++) {
+    const value = raw.readFloatLE(i * FLOAT32_BYTES_PER_SAMPLE);
+    power += value * value;
+    if ((i + 1) % samples === 0) {
+      if (!(power < threshold)) return false;
+      power = 0;
+    }
+  }
+  return true;
 }
 
 /** base64(float32 LE) → RMS dBFS（上行 unit 的 wire 形状；NaN/Inf 样本按 0 计）。 */

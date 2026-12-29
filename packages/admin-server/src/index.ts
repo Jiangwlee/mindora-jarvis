@@ -772,6 +772,10 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
       // 会话回放（GET /sessions/:id/transcript 与 /task-events：直接读落库数据，重启 / 对话结束后可回放）
       replay: createSessionReplayGateway(app.ctx),
       ...(cuaGateway !== undefined ? { cua: cuaGateway } : {}),
+      // The normal session-start hook still resolves the active pool. A changed endpoint invalidates the standby.
+      ...(cuaGateway && !options.createDuplex ? {
+        prepareLivePilot: (enabled: boolean) => app.ctx.interactionBridge.prepareLivePilot(enabled),
+      } : {}),
       ...(perceptionGateway !== undefined ? { perception: perceptionGateway } : {}),
       // 语音转写（GET /asr/status + 本机模型下载 / 删除：设置页本机模型卡片、就绪清单一键启用）
       ...(asrGateway !== undefined ? { asr: asrGateway } : {}),

@@ -112,7 +112,9 @@ func logErr(_ msg: String) {
 }
 
 /// 写一行协议输出（只由串行工作队列 / 启动阶段调用）。
+private let outputLock = NSLock()
 func emit(_ obj: [String: Any]) {
+    outputLock.lock(); defer { outputLock.unlock() }
     let data: Data
     do {
         data = try JSONSerialization.data(withJSONObject: sanitizeJSON(obj), options: [.withoutEscapingSlashes])

@@ -5,6 +5,8 @@ import { pcm16RmsDb } from '../o5-adapter/pcm';
 export class UserSpeechGate {
   private heardSpeech = false;
   private silenceMs = 0;
+  /** Longest pause ending inside this chunk, including quiet windows in the preceding chunk. */
+  resumedAfterMs = 0;
 
   /** Require observed silence, not elapsed wall time: a stalled microphone is not an utterance boundary. */
   canSwitch(requiredSilenceMs: number): boolean {
@@ -13,6 +15,7 @@ export class UserSpeechGate {
 
   /** Inspect 20ms windows so a quiet chunk average cannot conceal speech near its end. */
   observe(pcm: Uint8Array, thresholdDb: number): boolean {
+    this.resumedAfterMs = 0;
     if (pcm.length % PCM16_BYTES_PER_SAMPLE !== 0) {
       this.heardSpeech = true;
       this.silenceMs = 0;
@@ -23,6 +26,7 @@ export class UserSpeechGate {
     for (let offset = 0; offset < pcm.length; offset += windowBytes) {
       const window = pcm.subarray(offset, offset + windowBytes);
       if (pcm16RmsDb(window) >= thresholdDb) {
+        if (this.heardSpeech) this.resumedAfterMs = Math.max(this.resumedAfterMs, this.silenceMs);
         this.heardSpeech = true;
         this.silenceMs = 0;
         voiced = true;

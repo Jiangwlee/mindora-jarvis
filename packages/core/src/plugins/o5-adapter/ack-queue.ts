@@ -1,5 +1,6 @@
 /**
- * one-in-flight ACK 流控队列（照 Go 版 adapter.go 的 Enqueue/Acknowledge 翻译，
+ * LivePilot 的 pipeline 模式按序直发，仅用 ACK 统计在途数量与时延。
+ * 默认 one-in-flight ACK 流控队列（照 Go 版 adapter.go 的 Enqueue/Acknowledge 翻译，
  * 冷启动缓冲为本仓的刻意偏离——2026-09-02 真机事故：首 ACK 停滞 17.6s 期间按
  * 容量 2 丢帧，把用户开场白 15 秒语音整段丢弃，模型从未听到问题）。
  *
@@ -17,6 +18,7 @@
  *   （无 ACK 事件会让首 unit 之后全部滞留，永久卡死）。
  */
 import { COLD_START_MAX_QUEUED_UNITS, MAX_QUEUED_UNITS, formatInputId, type InputAppendEvent } from '@cpmo/protocol';
+import { isQuietAudioUnit } from './pcm';
 
 export interface EnqueueOptions {
   /** 本次入队的待发队列上限（与常规上限取小；网关排队中 = QUEUE_HOLD_MAX_UNITS）。 */
@@ -42,6 +44,8 @@ export interface EnqueueResult {
 export interface AckResult {
   /** 该事件是否被识别为 ACK。 */
   isAck: boolean;
+  /** Matched input, absent for duplicate and unrelated receipts. */
+  acknowledgedId?: string;
   /** ACK 释放后应发送的下一个排队 unit。 */
   send: InputAppendEvent | null;
 }
@@ -75,10 +79,33 @@ export class AckQueue {
   private warmed = false;
   /** 冷启动期攒下、暖后豁免于容量 2 的存量积压额度（随排空只降不升）。 */
   private drainAllowance = 0;
+  // LivePilot pipelines complete units. Retain identifiers only, never audio buffers.
+  private readonly outstanding = new Set<string>();
   private readonly fcDuplexEnabled: boolean;
   private readonly disableUnitAck: boolean;
 
-  constructor(options: AckQueueOptions = {}) {
+  private readonly pipeline: boolean;
+  private afterSpeech = false;
+  private needsClock = false;
+
+  /** A standalone or tool result is consumed on the next model tick. */
+  requireTick(): void {
+    if (this.pipeline) this.needsClock = true;
+  }
+
+  /** Skydive coalesce_silence. Preserve the first quiet tail and every control tick. */
+  coalesceSilence(unit: InputAppendEvent, forceCommit: boolean): boolean {
+    if (!this.pipeline || this.bypassed) return false;
+    const quiet = isQuietAudioUnit(unit.input.audio);
+    const skip = quiet && !this.afterSpeech && this.outstanding.size >= 2 &&
+      !this.needsClock && !forceCommit && !unit.input.force_listen;
+    this.afterSpeech = !quiet;
+    this.needsClock = false;
+    return skip;
+  }
+
+  constructor(options: AckQueueOptions & { pipeline?: boolean } = {}) {
+    this.pipeline = options.pipeline === true;
     this.fcDuplexEnabled = options.fcDuplexEnabled ?? true;
     this.disableUnitAck = options.disableUnitAck ?? false;
   }
@@ -86,7 +113,7 @@ export class AckQueue {
   get bypassed(): boolean { return !this.fcDuplexEnabled || this.disableUnitAck; }
 
   get isIdle(): boolean {
-    return this.pendingId === '' && this.queued.length === 0;
+    return this.pendingId === '' && this.queued.length === 0 && this.outstanding.size === 0;
   }
 
   /** 当前 in-flight 的 input_id（''=空闲）；监控侧据此配对 ACK 计算往返时延。 */
@@ -94,13 +121,19 @@ export class AckQueue {
     return this.pendingId;
   }
 
-  /** 排队等 ACK 放行的 unit 数（不含 in-flight 那一条；旁路时恒为 0）。只读观测——bridge 据此判断冷启动积压追平没有。 */
+  /** Units behind the first uncommitted unit, whether locally held or already sent. */
   get queuedCount(): number {
-    return this.queued.length;
+    return this.pipeline ? Math.max(0, this.outstanding.size - 1) : this.queued.length;
+  }
+
+  /** Pre-connection outbox eviction means this identifier can never get an ACK. */
+  forget(inputId: string): void {
+    this.outstanding.delete(inputId);
   }
 
   stop(): void {
     this.stopped = true;
+    this.outstanding.clear();
     this.queued = [];
   }
 
@@ -114,6 +147,10 @@ export class AckQueue {
     }
     const inputId = event.input_id;
     if (!inputId) {
+      return { send: event, dropped: null, droppedUnits: [] };
+    }
+    if (this.pipeline) {
+      this.outstanding.add(inputId);
       return { send: event, dropped: null, droppedUnits: [] };
     }
     if (this.pendingId === '') {
@@ -148,6 +185,13 @@ export class AckQueue {
     if (event.type !== ACK_EVENT_TYPE) {
       return { isAck: false, send: null };
     }
+    if (this.pipeline) {
+      // SemanticV5Codec pairs index-only commits with response.unit.started.
+      // Never infer the oldest ID: several units can be outstanding at once.
+      const id = event.input_id;
+      if (id && this.outstanding.delete(id)) return { isAck: true, acknowledgedId: id, send: null };
+      return { isAck: true, send: null };
+    }
     if (!this.warmed) {
       // 首个 ACK：冷启动窗口结束，存量积压豁免额度定格为当前队长（此后只降不升）
       this.warmed = true;
@@ -163,6 +207,7 @@ export class AckQueue {
     if (this.pendingId === '' || (inputId !== this.pendingId && !startedMatch)) {
       return { isAck: true, send: null };
     }
+    const acknowledgedId = this.pendingId;
     this.setPending('');
     if (this.stopped) {
       this.queued = [];
@@ -171,10 +216,10 @@ export class AckQueue {
     const next = this.queued.shift();
     this.drainAllowance = Math.min(this.drainAllowance, this.queued.length);
     if (!next) {
-      return { isAck: true, send: null };
+      return { isAck: true, acknowledgedId, send: null };
     }
     this.setPending(next.input_id);
-    return { isAck: true, send: next };
+    return { isAck: true, acknowledgedId, send: next };
   }
 
   /** 换 in-flight（'' = 空闲）：上一条的 started 证据一并作废。 */

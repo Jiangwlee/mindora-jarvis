@@ -174,7 +174,7 @@ export interface MicCaptureOptions {
   onEnded?: () => void;
   /**
    * 裸采集：关掉浏览器的回声消除 / 降噪 / 自动增益（缺省 false = 浏览器默认处理，会话上行用）。
-   * 只给感知通道（唤醒词）用——处理过的流会吃掉远场唤醒词（architecture.md §4 G2「感知通道用独立裸采集流」，桌宠教训）。
+   * 唤醒词、本地指令识别及 BlackHole 回送使用裸采集。
    */
   raw?: boolean;
 }
@@ -302,8 +302,8 @@ export interface MicLevelProbe {
  * 设备面板的电平探针（没有会话时用）：只开麦克风 + 分析器，不降采样、不上行；面板关掉就 close（放掉麦克风）。
  * 会话进行中面板直接读会话的电平，不再另开一路。
  */
-export async function createMicLevelProbe(deviceId?: string): Promise<MicLevelProbe> {
-  const stream = await navigator.mediaDevices.getUserMedia(micConstraints(deviceId));
+export async function createMicLevelProbe(deviceId?: string, raw = false): Promise<MicLevelProbe> {
+  const stream = await navigator.mediaDevices.getUserMedia(micConstraints(deviceId, raw));
   let context: AudioContext;
   try {
     context = new AudioContext();

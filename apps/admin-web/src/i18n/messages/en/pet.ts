@@ -3,6 +3,7 @@ import type { pet as zh } from '../zh-CN/pet';
 import type { Shape } from '../zh-CN';
 
 export const pet: Shape<typeof zh> = {
+  allowMic: 'Allow microphone access to list devices',
   wake: {
     armed: 'Idle · call my name',
     kwsUnavailable: 'Idle · wake word not running',

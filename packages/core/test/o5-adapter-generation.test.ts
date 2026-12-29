@@ -108,6 +108,84 @@ describe('O5Adapter 多代', () => {
     expect(ctx.o5.sessionGeneration).toBe(1);
   });
 
+  it('sends the bundled O5 WAV for LivePilot speech only, including after rotation', async () => {
+    const ctx = await createCtx();
+    ctx.configCenter.set('o5-adapter', 'dialect', 'semantic-v5');
+    ctx.configCenter.set('o5-adapter', 'generateAudio', true);
+    const init = (generateAudio: boolean) => ctx.o5.buildInit({ taskPrompt: 'read', tools: [], generateAudio });
+    for (const rotation of [false, true]) {
+      ctx.o5.resetTransport({ fc: true, mediaMode: 'audio', livePilotAudio: true, rotation });
+      expect(o5AdapterPlugin.initAudioSha256(init(true))).toEqual({
+        ttsPrompt: o5AdapterPlugin.loadInitAudio(o5AdapterPlugin.BUILTIN_REF_AUDIO).sha256,
+      });
+      expect(init(false).tts_prompt_audio).toBeUndefined();
+    }
+    ctx.o5.resetTransport({ fc: true, mediaMode: 'audio' });
+    expect(init(true).tts_prompt_audio).toBeUndefined();
+  });
+
+  it('LivePilot 按序发完 36 个 unit，迟到、乱序及重复 ACK 只用于统计', async () => {
+    const ctx = await createCtx();
+    ctx.configCenter.set('o5-adapter', 'dialect', 'semantic-v5');
+    ctx.o5.setSession('livepilot');
+    ctx.o5.resetTransport({ fc: true, mediaMode: 'audio', livePilotAudio: true, startUnitSeq: 30 });
+    const sent: string[] = [];
+    ctx.o5.onOutbound(event => { if (event.type === 'input.append') sent.push(event.input_id); });
+    const commit = (index: number) => ctx.o5.ws.dispatch({ type: 'response.unit.committed', unit_index: index });
+    const voiced = Buffer.alloc(UNIT_PCM16_BYTES, 32);
+    for (let i = 0; i < 36; i++) {
+      ctx.o5.pushAudio({ pcm16: voiced });
+      ctx.o5.ws.dispatch({ type: 'response.unit.started', unit_index: i, input_id: formatInputId(31 + i) });
+      if (i === 0) commit(i);
+    }
+    expect(sent).toEqual(Array.from({ length: 36 }, (_, i) => formatInputId(31 + i)));
+    expect(ctx.o5.inputBacklogUnits).toBe(34);
+    expect(ctx.metrics.recent({ kind: METRIC_KIND.UNIT_DROPPED })).toHaveLength(0);
+    for (let i = 35; i > 1; i--) commit(i);
+    ctx.o5.ws.dispatch({ type: 'response.unit.committed', input_id: formatInputId(66) });
+    expect(ctx.o5.inputsIdle).toBe(false);
+    commit(1);
+    expect(ctx.o5.inputsIdle).toBe(true);
+    expect(ctx.metrics.recent({ kind: METRIC_KIND.UNIT_RTT, sessionId: 'livepilot' })[0]).toMatchObject({ refId: formatInputId(32) });
+    expect(sent).toHaveLength(36);
+    ctx.o5.resetTransport({ fc: true, mediaMode: 'audio' });
+    expect(ctx.o5.pushAudio({ pcm16: FULL_UNIT })).toHaveLength(1);
+    expect(ctx.o5.pushAudio({ pcm16: FULL_UNIT })).toHaveLength(0);
+  });
+
+  it('LivePilot coalesces only continued silence, retaining local ticks, speech tails and control inputs', async () => {
+    const ctx = await createCtx();
+    ctx.configCenter.set('o5-adapter', 'dialect', 'semantic-v5');
+    ctx.o5.setSession('quiet');
+    ctx.o5.resetTransport({ fc: true, mediaMode: 'audio', livePilotAudio: true });
+    const framed: string[] = [];
+    ctx.o5.onUnitFramed(unit => framed.push(unit.input_id));
+    const send = (pcm16 = FULL_UNIT) => ctx.o5.pushAudio({ pcm16 }).map(e => e.input_id);
+    expect(send()).toEqual(['unit_001']);
+    expect(send()).toEqual(['unit_002']);
+    expect(send()).toEqual([]);
+    const short = new Uint8Array(UNIT_PCM16_BYTES);
+    // One 50 ms window above -44 dBFS, but well below that when averaged over a second.
+    for (let i = short.length - 1600; i < short.length; i += 2) short[i + 1] = 1;
+    expect(send(short)).toEqual(['unit_004']);
+    expect(send()).toEqual(['unit_005']);
+    expect(send()).toEqual([]);
+    ctx.o5.pushToolResult('t', '{}');
+    expect(send()).toEqual(['unit_007']);
+    ctx.o5.sendStandalone('typed');
+    expect(send()).toEqual(['unit_008']);
+    expect(ctx.o5.pushAudio({ pcm16: FULL_UNIT, forceListen: true })).toHaveLength(1);
+    expect(ctx.o5.pushAudio({ forceCommit: true })).toHaveLength(1);
+    expect(framed).toHaveLength(10);
+    expect(ctx.metrics.recent({ kind: 'livepilot_quiet_skipped' })).toHaveLength(2);
+    expect(ctx.metrics.recent({ kind: METRIC_KIND.UNIT_DROPPED })).toHaveLength(0);
+    for (const n of [1, 2, 4, 5, 7, 8, 9, 10]) {
+      ctx.o5.ws.dispatch({ type: 'response.unit.committed', input_id: formatInputId(n) });
+    }
+    expect(ctx.o5.inputsIdle).toBe(true);
+    expect(send()).toEqual(['unit_011']);
+  });
+
   it('已 close() 的旧连接忽略迟到帧：不进上层回调，也不碰新连接的 ACK 队列', async () => {
     const ctx = await createCtx();
     const old = ctx.o5.ws;

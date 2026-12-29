@@ -13,7 +13,7 @@ import type { SystemAudioDevicesResult } from '@cpmo/protocol';
 import { SYSTEM_AUDIO_DEVICES_QUERY_KEY, fetchSystemAudioDevices } from '../api/system';
 import { useAppInfo } from '../desktop/useAppInfo';
 import { useInteractionSessionStore } from '../store/interactionSession';
-import { shouldFallBackToDefault } from '../store/audioDevices';
+import { isBlackHoleInput, shouldFallBackToDefault } from '../store/audioDevices';
 import { summarizeAudioDevices, systemDevicesApplyTo, systemDevicesWorthRefetching, type AudioDeviceSummary } from '../store/audioEcho';
 import { createMicLevelProbe, type MicLevelProbe } from '../utils/audio';
 
@@ -77,10 +77,10 @@ export interface MicLevelMeter {
 }
 
 /** 选中的麦克风开不了（不在 / 被占用）就退回系统默认；权限被拒照原样抛。 */
-async function openProbe(deviceId: string | undefined): Promise<MicLevelProbe> {
+async function openProbe(deviceId: string | undefined, raw: boolean): Promise<MicLevelProbe> {
   if (deviceId === undefined) return createMicLevelProbe();
   try {
-    return await createMicLevelProbe(deviceId);
+    return await createMicLevelProbe(deviceId, raw);
   } catch (cause) {
     if (!shouldFallBackToDefault(cause)) throw cause;
     return createMicLevelProbe();
@@ -93,6 +93,7 @@ export function useMicLevelMeter(open: boolean): MicLevelMeter {
   const muted = useInteractionSessionStore((state) => state.muted);
   const micActive = useInteractionSessionStore((state) => state.micActive);
   const micDeviceId = useInteractionSessionStore((state) => state.micDeviceId);
+  const raw = useInteractionSessionStore((state) => isBlackHoleInput(state.micDeviceId, state));
   const [probeLevel, setProbeLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const live = status !== 'idle';
@@ -103,7 +104,7 @@ export function useMicLevelMeter(open: boolean): MicLevelMeter {
     let probe: MicLevelProbe | null = null;
     let timer: number | undefined;
     setError(null);
-    void openProbe(micDeviceId)
+    void openProbe(micDeviceId, raw)
       .then((opened) => {
         if (cancelled) {
           opened.close();
@@ -123,7 +124,7 @@ export function useMicLevelMeter(open: boolean): MicLevelMeter {
       probe?.close();
       setProbeLevel(0);
     };
-  }, [open, live, micDeviceId]);
+  }, [open, live, micDeviceId, raw]);
 
   if (live) return { level: sessionLevel, muted, unavailable: status === 'connected' && micActive === null, error: null };
   return { level: probeLevel, muted: false, unavailable: false, error };

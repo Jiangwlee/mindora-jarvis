@@ -9,7 +9,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && cp src/plugins/brain/calculate-worker.py dist/plugins/brain/calculate-worker.py && cp src/plugins/o5-adapter/token-counter.py dist/plugins/o5-adapter/token-counter.py && mkdir -p dist/plugins/o5-adapter/assets && cp -R src/plugins/o5-adapter/assets/. dist/plugins/o5-adapter/assets/ && mkdir -p dist/plugins/denoise/assets && cp -R src/plugins/denoise/assets/. dist/plugins/denoise/assets/ && mkdir -p dist/plugins/reading-companion/extension && cp -R src/plugins/reading-companion/extension/. dist/plugins/reading-companion/extension/",
+    "build": "tsc -p tsconfig.json && mkdir -p dist/plugins/cua/livepilot && cp src/plugins/cua/livepilot/*.py src/plugins/cua/livepilot/*.md src/plugins/cua/livepilot/*.json dist/plugins/cua/livepilot/ && cp src/plugins/brain/calculate-worker.py dist/plugins/brain/calculate-worker.py && cp src/plugins/o5-adapter/token-counter.py dist/plugins/o5-adapter/token-counter.py && mkdir -p dist/plugins/o5-adapter/assets && cp -R src/plugins/o5-adapter/assets/. dist/plugins/o5-adapter/assets/ && mkdir -p dist/plugins/denoise/assets && cp -R src/plugins/denoise/assets/. dist/plugins/denoise/assets/ && mkdir -p dist/plugins/reading-companion/extension && cp -R src/plugins/reading-companion/extension/. dist/plugins/reading-companion/extension/",
     "dev": "tsc -p tsconfig.json --watch",
     "test": "vitest run",
     "lint": "tsc -p tsconfig.json --noEmit"

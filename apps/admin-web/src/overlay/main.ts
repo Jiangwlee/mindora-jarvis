@@ -52,6 +52,7 @@ function boot(canvas: HTMLCanvasElement): void {
     rafId = null;
     drawNow();
     if (overlayNeedsFrame(state, performance.now())) scheduleFrame();
+    else ctx.clearRect(0, 0, layout.width, layout.height);
   };
 
   const resize = (): void => {
@@ -68,6 +69,10 @@ function boot(canvas: HTMLCanvasElement): void {
 
   const link = new OverlayLink({
     createSocket: () => new WebSocket(buildOverlayWsUrl(window.location)) as unknown as OverlaySocketLike,
+    onClose: () => {
+      state = createOverlayState(performance.now());
+      scheduleFrame();
+    },
     onEvent: (event) => {
       const now = performance.now();
       state = pruneExpired(applyOverlayEvent(state, event, now, layout), now);

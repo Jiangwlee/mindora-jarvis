@@ -38,6 +38,7 @@ import {
   type OverlayState,
 } from './overlayState';
 import { FONT_STACK, drawPill, wrapText } from './canvasText';
+import { drawNovaPointer } from './renderNova';
 
 // 指针几何（本地坐标；尖端 = 光标锚点，轴沿右下 45°）
 const AXIS = Math.SQRT1_2;
@@ -60,6 +61,7 @@ const WARM_PALETTE: CursorPalette = {
   lo: OVERLAY_ACCENT_LO,
   accent: parseColor(OVERLAY_ACCENT),
 };
+const NOVA_PALETTE: CursorPalette = { hi: '#95f6ff', mid: '#8476ff', lo: '#583dd3', accent: parseColor('#8272ff') };
 
 const ERROR_PALETTE: CursorPalette = {
   hi: '#FFC7C2',
@@ -496,7 +498,8 @@ export function drawCursor(ctx: CanvasRenderingContext2D, state: OverlayState, n
   const gestureElapsed = now - cursor.gestureStart;
   const gestureActive = gestureElapsed >= 0 && gestureElapsed <= GESTURE_DURATIONS[cursor.mode];
   const errorTint = (online && state.presence.state === 'error') || (cursor.mode === 'fail' && gestureActive);
-  const palette = errorTint ? ERROR_PALETTE : WARM_PALETTE;
+  const nova = state.presence.style === 'nova';
+  const palette = errorTint ? ERROR_PALETTE : nova ? NOVA_PALETTE : WARM_PALETTE;
 
   const look = lookFor(state.presence.state);
   const phase = ((now % look.period) + look.period) % look.period / look.period;
@@ -520,6 +523,11 @@ export function drawCursor(ctx: CanvasRenderingContext2D, state: OverlayState, n
   }
 
   const pos = cursorPointAt(cursor, now);
+  if (nova && cursor.mode === 'drag' && gestureElapsed >= 0) {
+    const progress = reduce ? 1 : easeOutCubic(clamp01(gestureElapsed / 420));
+    pos.x = lerp(pos.x, cursor.x2 ?? pos.x, progress);
+    pos.y = lerp(pos.y, cursor.y2 ?? pos.y, progress);
+  }
   const x = pos.x + shake;
   const y = pos.y;
   const scale = breath * flightScale * press;
@@ -541,7 +549,7 @@ export function drawCursor(ctx: CanvasRenderingContext2D, state: OverlayState, n
   }
 
   // 静置时尾部三颗渐隐小点
-  if (!flying && !reduce) drawTailDots(ctx, x, y, palette, fade);
+  if (!flying && !reduce && !nova) drawTailDots(ctx, x, y, palette, fade);
 
   // 思考 / 工作：外围缓慢旋转的虚线轨道环
   if (online && look.orbit) drawOrbitRing(ctx, x, y, now, reduce, palette, fade);
@@ -558,7 +566,8 @@ export function drawCursor(ctx: CanvasRenderingContext2D, state: OverlayState, n
   drawGestures(ctx, cursor, now, layout, fade, palette.accent);
 
   // 光标本体
-  drawKite(ctx, x, y, tilt, scale, palette, fade);
+  if (nova && !errorTint) drawNovaPointer(ctx, x, y, tilt, scale, fade);
+  else drawKite(ctx, x, y, tilt, scale, palette, fade);
 
   // 标签胶囊
   drawLabel(ctx, state, cursor, pos, now, layout, fade, palette);

@@ -42,6 +42,7 @@ interface Pending {
 }
 
 interface HelperLine {
+  livepilotInterrupt?: "user" | "cancel";
   id?: number | null;
   ok?: boolean;
   result?: unknown;
@@ -55,6 +56,7 @@ const READY_TIMEOUT_MS = 5_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 5_000;
 
 export class CuaHelperClient {
+  onInterrupt?: (reason: "user" | "cancel") => void;
   private readonly binPath: string;
   private readonly dryRun: boolean;
   private readonly log: (msg: string) => void;
@@ -199,6 +201,10 @@ export class CuaHelperClient {
             msg = JSON.parse(line) as HelperLine;
           } catch {
             this.log(`[cua-helper] unparsable stdout line: ${line.slice(0, 200)}`);
+            continue;
+          }
+          if (msg.livepilotInterrupt) {
+            this.onInterrupt?.(msg.livepilotInterrupt);
             continue;
           }
           if (msg.ready === true) {
