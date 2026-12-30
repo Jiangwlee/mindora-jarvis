@@ -172,6 +172,7 @@ export {
   type VadSegment,
 } from './plugins/recording';
 export { AsrCenter, ASR_LOCAL_MODELS, asrConfigSpec, createAsrGateway, type AsrPluginConfig } from './plugins/asr';
+export { downloadModelFiles, type ModelDownloadProgress } from './plugins/asr/local-download';
 // 音色库（GET/POST/PATCH/DELETE /voices：设置 › 音色；o5-adapter.voice 选用）
 export { VoiceLibrary, VoiceLibraryError, convertToWav, createVoiceLibraryGateway, normalizeVoiceAudio, trimRange, voicedSeconds } from './plugins/voice-library';
 export { PhotoAlbum, PhotoSaveError, createPhotoAlbumGateway } from './plugins/photo-album';

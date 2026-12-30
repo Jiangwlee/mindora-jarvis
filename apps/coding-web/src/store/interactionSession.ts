@@ -709,7 +709,7 @@ export const useInteractionSessionStore = create<InteractionSessionState>()((set
     // 打断（用户点打断 / 模型被插话让位）：先清播放队列（毫秒级），是否还在出声决定要不要给早已说完的回合标「已打断」
     const wasPlaying = message.type === 'session.state' && message.interrupted === true ? (player?.clear() ?? false) : false;
     const patch = reduceFrame(message, { now: Date.now(), unitExtras: holderUnitExtras(), wasPlaying });
-    if (message.type === 'session.state') setInputPaused(message.switching === true || !message.active);
+    if (message.type === 'session.state') setInputPaused(message.switching === true || !message.active, message.audioInputPaused);
     if (patch !== null) set(patch);
   };
 
@@ -870,10 +870,10 @@ export const useInteractionSessionStore = create<InteractionSessionState>()((set
     }
   };
 
-  const setInputPaused = (paused: boolean): void => {
+  const setInputPaused = (paused: boolean, audioPaused = false): void => {
+    uplink?.setPaused(paused || audioPaused);
     if (inputPaused === paused) return;
     inputPaused = paused;
-    uplink?.setPaused(paused);
     syncVideoTrackState();
     if (paused) set({ micLevel: 0 });
     else frameClock.reset();
@@ -1403,6 +1403,8 @@ export const useInteractionSessionStore = create<InteractionSessionState>()((set
         // 先拿麦克风（授权失败就不建 WS，错误一次说清）；选了设备就用它，不在 / 打不开时退回系统默认并提示
         const capture = createUplink();
         uplink = capture;
+        // 先取得设备权限，等首个 active 状态允许输入再启动音频时钟，建连期间不攒块、不补零。
+        capture.setPaused(true);
         await startUplink(capture);
         clearMicTrouble();
         const prerollSec = await settlePlaybackPrerollSec(prerollRead);
@@ -1452,6 +1454,7 @@ export const useInteractionSessionStore = create<InteractionSessionState>()((set
           // 黑帧维持（video 模式会话里本地视频源关闭时占住视频槽）与抓帧同一节奏：跟着上行音频块走，见 sendUnitAlignedFrame
         };
         socket.onmessage = (event) => {
+          if (ws !== socket) return;
           try {
             // transcript.think 已进协议联合（打断线），在 handleServerMessage 里分流到思考流 store
             handleServerMessage(JSON.parse(String(event.data)) as InteractionServerMessage);

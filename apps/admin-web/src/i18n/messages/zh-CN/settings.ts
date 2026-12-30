@@ -652,6 +652,30 @@ export const settings = {
   /** 单 namespace 配置面板（卡片头 / 配置文件提示 / 连通检测 / 历史抽屉）。 */
   /** 设置 › 模型与端点（ModelListPane：已配置列表两个分区 + 更多模型能力；ModelEntryEditor：就地二级新增 / 编辑）。 */
   modelsPanel: {
+    localO55: {
+      title: '本地 MiniCPM-o 5.5 · Q4_K_M',
+      deploy: '一键部署并使用',
+      stop: '停止',
+      use: '使用',
+      idle: '未运行',
+      checking: '检查模型',
+      building: '编译引擎',
+      packing: '转换权重',
+      verifying: '校验权重',
+      loading: '加载模型',
+      ready: '已就绪',
+      stopping: '正在停止',
+      error: '部署失败',
+      source: '权重来源',
+      auto: '自动选择',
+      local: '仅本地',
+      downloading: '下载权重',
+      localHint: '使用本地 GGUF，不下载权重。',
+      hubHint: '首次下载约 23 GiB，含转换建议留出 50 GiB。自动模式先尝试 ModelScope，失败后切换到 Hugging Face。',
+      hint: '建议 32 GB 统一内存。首次部署需要 uv 和 Xcode 命令行工具。',
+      locked: '端点列表已锁定，请检查配置文件。',
+      activated: '已切换到本地 MiniCPM-o 5.5，下次会话生效',
+    },
     /** 一级：已配置列表（条目行 = 状态点 + 名称 + 摘要 + 「使用中」/「使用」「编辑」）。 */
     list: {
       add: '添加模型',

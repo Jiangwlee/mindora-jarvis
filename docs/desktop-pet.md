@@ -26,9 +26,11 @@
 
 ## 6. 角色包
 
-[内置清单](../apps/admin-web/public/pet/role-packages/index.json) 只包含自研的 **Orb**。Live2D 运行时和角色素材需另行取得并遵守各自许可，见[接入说明](pet-live2d.md)。
+[内置清单](../apps/admin-web/public/pet/role-packages/index.json) 包含自研的 **Nova**（默认）和 **Orb**。Live2D 运行时和角色素材需另行取得并遵守各自许可，见[接入说明](pet-live2d.md)。
 
 ## 7. 页面
+
+靠近角色可切换本应用的麦克风，通话时点击字幕可输入文字。macOS 的指令操作支持 [LivePilot 语音委派](livepilot-cua.md)。
 
 入口为 [pet.html](../apps/admin-web/pet.html)，本机服务路径为 `/pet`。渲染、手势与状态转换在 [src/pet](../apps/admin-web/src/pet/)。
 

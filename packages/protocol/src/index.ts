@@ -6,6 +6,7 @@ export * from './bus-registry';
 export * from './rule';
 export * from './perception';
 export * from './model-download';
+export * from './local-o55';
 export * from './asr';
 export * from './system-audio';
 export * from './app-desktop';

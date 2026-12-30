@@ -935,8 +935,8 @@ describe('e2e 录音一回合一行（桩 MiniCPM-o 5.5 逐拍 slot_eos、末拍
       llmEndpoint: llm.endpoint,
       brainApiKey: API_KEY,
       extraConfig: {
-        // 每拍按 600 token 估：init 基数之外推十来拍就到 0.8；停顿判定 300ms（快节拍推流下用户恒静默）
-        rotation: { enabled: true, contextTokens: 8192, estimatorAudioTokPerSec: 600, triggerRatio: 0.8, forceRatio: 0.95, idleMs: 300, maxWaitBoundarySec: 10, waitDelegations: true },
+        // 为无 SDK 时按 UTF-8 字节估算的 init 留出空间，避免一开始就强制切换；每拍按 600 token 估；停顿判定 300ms（快节拍推流下用户恒静默）
+        rotation: { enabled: true, contextTokens: 32768, estimatorAudioTokPerSec: 600, triggerRatio: 0.8, forceRatio: 0.95, idleMs: 300, maxWaitBoundarySec: 10, waitDelegations: true },
       },
     });
     const active = await waitFor('session.state(active)', () => browser.firstActive());

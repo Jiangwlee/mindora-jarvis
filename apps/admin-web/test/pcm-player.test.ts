@@ -2,7 +2,7 @@
  * 下行播放排程（utils/audio.ts PcmPlayer）：同事反馈「实时口播一卡一卡、会话回放不卡」——
  * MiniCPM-o 5.5 口播块按实时节奏到达，来一块播一块没有富余，任何一块晚到都断流；回放是整段 wav。
  * - 每段口播首块先垫 PLAYBACK_PREROLL_SEC，后续块无缝接在排程尾巴上（晚到不超过垫量就不断）；
- * - 同一段里真断流了：立即续播（不补垫）并计数；空档超过 PLAYBACK_NEW_RUN_GAP_SEC 或换了口播回合算新一段，重新按开播垫量；
+ * - 同回合断流立即续播并计数；换回合或无回合号且空档超过 PLAYBACK_NEW_RUN_GAP_SEC 才重新垫量；
  *   新回合首块到时上一回合还没播完，直接接在尾巴上；
  * - context 按下行采样率建（块与 context 同采样率，接缝不各自重采样）；建不了时退回缺省；
  * - isPlaying 垫量期间不算出声；clear 之后下一块按新一段开播。
@@ -135,7 +135,16 @@ describe('PcmPlayer 排程', () => {
     expect(player.playbackStats().runs).toBe(2);
   });
 
-  it('空档超过 NEW_RUN_GAP 算新一段口播：重新按开播垫量，不计断流', () => {
+  it('同一回合等工具参数出现长空档，续播不再额外等待一个开场垫量', () => {
+    const player = new PcmPlayer();
+    player.enqueue(chunk(1000), RATE, 1);
+    context().currentTime = 2.364;
+    player.enqueue(chunk(1000), RATE, 1);
+    expect(starts()[1]).toBeCloseTo(2.364);
+    expect(player.playbackStats()).toEqual({ runs: 1, underruns: 1, underrunMs: 864 });
+  });
+
+  it('无回合号且空档超过 NEW_RUN_GAP 算新一段口播：重新按开播垫量，不计断流', () => {
     const player = new PcmPlayer();
     player.enqueue(chunk(500), RATE);
     const ctx = context();

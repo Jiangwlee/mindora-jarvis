@@ -350,14 +350,13 @@ type SinkContext = AudioContext & { setSinkId(sinkId: string): Promise<void> };
  */
 export const PLAYBACK_PREROLL_SEC = 0.5;
 /**
- * 排程尾巴已落后当前时刻超过它 = 上一段早播完了，这块算新一段口播（按开播垫量）；没超过算同一段里的断流，
- * 立即续播不再补垫——MiniCPM-o 5.5 的断流基本是孤立的一次迟到，补垫不减少次数、只多出静音（同一批台账模拟）。
+ * 缺少回合号时，才按空档长度推断新一段口播。已知是同一回合时，长空档也立即续播。
  */
 export const PLAYBACK_NEW_RUN_GAP_SEC = 0.5;
 
 /** 播放统计（断流排障用：实时卡、回放不卡时先看这里）。 */
 export interface PlaybackStats {
-  /** 开播的口播段数（首块 / 新回合首块 / 间隔超过 PLAYBACK_NEW_RUN_GAP_SEC 后的首块各算一段）。 */
+  /** 队列已空时的开播次数（无回合号才按 PLAYBACK_NEW_RUN_GAP_SEC 判段）。 */
   runs: number;
   /** 同一段口播里的断流次数（块到达时上一块已经播完）。 */
   underruns: number;
@@ -483,17 +482,20 @@ export class PcmPlayer {
 
   /**
    * 这一块的开播时刻：排程尾巴还没播到就接在尾巴上（新回合首块也一样——上一回合没播完的部分本身就是垫量）；
-   * 队列空了：新一段口播（清空后首块 / 新回合首块 / 空档超过 PLAYBACK_NEW_RUN_GAP_SEC）先垫 prerollSec（0 = 立即开播），
+   * 队列空了：新一段口播（清空后首块 / 新回合首块 / 无回合号且长空档）先垫 prerollSec（0 = 立即开播），
    * 同一段里的断流立即续播并计数（垫量关掉也照样计数）。
    */
   private scheduleStart(now: number, turn: number | undefined): number {
-    const newTurn = turn !== undefined && this.lastTurn !== undefined && turn !== this.lastTurn;
-    if (turn !== undefined) this.lastTurn = turn;
+    const previousTurn = this.lastTurn;
+    this.lastTurn = turn;
     // nextStartAt === 0：刚建 / 刚清空（新建的 context 时钟从 0 起，不能靠 drained 判）
     const fresh = this.nextStartAt === 0;
     const drained = now - this.nextStartAt;
     if (!fresh && drained <= 0) return this.nextStartAt;
-    if (fresh || newTurn || drained > PLAYBACK_NEW_RUN_GAP_SEC) {
+    const newRun = turn !== undefined && previousTurn !== undefined
+      ? turn !== previousTurn
+      : drained > PLAYBACK_NEW_RUN_GAP_SEC;
+    if (fresh || newRun) {
       this.stats.runs += 1;
       this.soundingFrom = now + this.prerollSec;
       return this.soundingFrom;

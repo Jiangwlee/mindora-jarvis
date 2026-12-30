@@ -227,10 +227,28 @@ describe('downloadModelFiles', () => {
     await expect(running).rejects.toBeInstanceOf(ModelDownloadAbortedError);
   });
 
+  it('校验大文件时取消，重试复用已下完的临时文件并完成校验', async () => {
+    const body = blob(BIG);
+    const file = fileOf('main.gguf', body, [serve('main.gguf', body, 'ok')]);
+    const controller = new AbortController();
+    await expect(downloadModelFiles({
+      dir, files: [file], ...FAST, signal: controller.signal,
+      onProgress: event => { if (event.phase === 'verifying') controller.abort(); },
+    })).rejects.toBeInstanceOf(ModelDownloadAbortedError);
+    expect(fs.existsSync(path.join(dir, file.rel))).toBe(false);
+    await downloadModelFiles({ dir, files: [file], ...FAST });
+    expect(routes.get('/main.gguf')?.hits).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, file.rel)).equals(body)).toBe(true);
+  });
+
   it('磁盘空间不足：一开始就报，给出需要与剩余的量', async () => {
     const body = blob(4096);
     const file = fileOf('t.txt', body, [serve('t.txt', body, 'ok')]);
     await expect(downloadModelFiles({ dir, files: [file], ...FAST, freeBytes: async () => 1024 })).rejects.toThrow(/磁盘空间不足/);
+    const space = 64 * 1024 ** 2;
+    await expect(downloadModelFiles({
+      dir, files: [file], ...FAST, freeBytes: async () => space, reserveBytes: space,
+    })).rejects.toMatchObject({ kind: 'disk' });
     expect(routes.get('/t.txt')?.hits).toHaveLength(0);
   });
 

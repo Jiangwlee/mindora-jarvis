@@ -11,7 +11,8 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Context } from 'cordis';
-import { UNIT_PCM16_BYTES, type InteractionServerMessage, type O5ClientEvent } from '@cpmo/protocol';
+import { LOCAL_O55_ENDPOINT, UNIT_PCM16_BYTES, type InteractionServerMessage, type O5ClientEvent } from '@cpmo/protocol';
+import { pcm16ToFloat32Base64 } from '../src/plugins/o5-adapter/pcm';
 import { MEMORY_DB } from '../src/constants';
 import { SqliteService } from '../src/services/sqlite';
 import { ContentBlockStore } from '../src/services/content-blocks';
@@ -106,6 +107,36 @@ function ackV5(ctx: Context, inputId: string, unitIndex: number): void {
 }
 
 describe('冷启动追帧：created 之后积压追平才对外报就绪', () => {
+  it.each([true, false])('本地 O5.5（fc=%s）：等 created，不缓存静音、说话片段或手动注入', async (fc) => {
+    const { ctx, duplex, messages, outbound, pushUnits, lastState, appends, notes } =
+      await createHarness({ ...V5, backendWsUrl: LOCAL_O55_ENDPOINT }, { fc });
+    expect(lastState()).toMatchObject({ active: true, backendPhase: 'preparing', audioInputPaused: true });
+    ctx.o5.ws.dispatch({ type: 'session.queued', position: 1 });
+    await pushUnits(25);
+    ctx.o5.ws.dispatch({ type: 'session.queue_done' });
+    ctx.o5.ws.dispatch({ type: 'response.unit.started', unit_index: 0, input_id: 'early', tool_events: [] });
+    expect(lastState()).toMatchObject({ backendPhase: 'preparing', audioInputPaused: true });
+    const early = Buffer.alloc(4096, 42).toString('base64');
+    duplex.handleClientMessage({ type: 'audio.inject', id: 'early', pcm16: early });
+    duplex.handleClientMessage({ type: 'audio.chunk', seq: 25, pcm16: early });
+    await tick();
+    expect(messages).toContainEqual(expect.objectContaining({ type: 'audio.inject.state', id: 'early', status: 'error' }));
+    expect(messages.some(m => m.type === 'unit.tick')).toBe(false);
+    expect(ctx.o5.framer.hasBufferedAudio).toBe(false);
+    expect(appends()).toEqual([]);
+    ctx.o5.ws.dispatch({ type: 'session.created', session_id: 'local', mode: 'full_duplex' });
+    expect(lastState()?.backendPhase).toBe('ready');
+    expect(lastState()?.audioInputPaused).toBeUndefined();
+    expect(notes('catch_up_start')).toEqual([]);
+    const fresh = Buffer.alloc(UNIT_PCM16_BYTES, 7);
+    duplex.handleClientMessage({ type: 'audio.chunk', seq: 26, pcm16: fresh.toString('base64') });
+    await tick();
+    await tick();
+    expect(appends()).toEqual(['unit_001']);
+    const first = outbound.find(event => event.type === 'input.append');
+    expect(first?.input.audio === pcm16ToFloat32Base64(fresh)).toBe(true);
+  });
+
   it('v4：created 时压着 23 拍 → 照报 preparing + 进度；ACK 一拍拍放行（帧不变），积压 ≤1 才报 ready 并不再带 catchUp', async () => {
     const { ctx, pushUnits, states, lastState, appends, notes } = await createHarness(V5);
     expect(lastState()).toMatchObject({ active: true, backendPhase: 'preparing' });

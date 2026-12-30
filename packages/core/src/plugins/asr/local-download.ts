@@ -43,6 +43,8 @@ export interface ModelDownloadOptions {
   retryDelayMs?: number;
   /** 模型目录所在卷的可用字节（测试注入；undefined = 查不到，跳过检查）。 */
   freeBytes?: (dir: string) => Promise<number | undefined>;
+  /** 下载前为后续转换、构建预留的磁盘空间；已全部缓存时不再预留。 */
+  reserveBytes?: number;
   /** 当前限速（字节/秒，每块现查；undefined / ≤0 = 不限速）。 */
   maxBytesPerSecond?: () => number | undefined;
 }
@@ -100,9 +102,9 @@ async function sizeOf(file: string): Promise<number | undefined> {
   }
 }
 
-export async function sha256File(file: string): Promise<string> {
+export async function sha256File(file: string, signal?: AbortSignal): Promise<string> {
   const hash = createHash('sha256');
-  for await (const chunk of fs.createReadStream(file, { highWaterMark: HASH_CHUNK_BYTES })) hash.update(chunk as Buffer);
+  for await (const chunk of fs.createReadStream(file, { highWaterMark: HASH_CHUNK_BYTES, signal })) hash.update(chunk as Buffer);
   return hash.digest('hex');
 }
 
@@ -216,8 +218,9 @@ export async function downloadModelFiles(options: ModelDownloadOptions): Promise
   const missingBytes = files.reduce((sum, file) => sum + file.size - (onDisk.get(file.rel) ?? 0), 0);
   if (missingBytes > 0) {
     const free = await (options.freeBytes ?? defaultFreeBytes)(dir);
-    if (free !== undefined && free < missingBytes + DISK_HEADROOM_BYTES) {
-      throw new ModelDownloadError(`磁盘空间不足：还需下载约 ${Math.ceil(missingBytes / MB)}MB，模型目录所在磁盘只剩约 ${Math.floor(free / MB)}MB（${dir}）`, 'disk');
+    const required = missingBytes + (options.reserveBytes ?? 0) + DISK_HEADROOM_BYTES;
+    if (free !== undefined && free < required) {
+      throw new ModelDownloadError(`磁盘空间不足：下载及准备还需约 ${Math.ceil(required / MB)} MiB，模型目录所在磁盘只剩约 ${Math.floor(free / MB)} MiB（${dir}）`, 'disk');
     }
   }
 
@@ -254,7 +257,7 @@ export async function downloadModelFiles(options: ModelDownloadOptions): Promise
             report('downloading', host);
           } });
           report('verifying', host, true);
-          if ((await sha256File(part)) !== file.sha256) {
+          if ((await sha256File(part, signal)) !== file.sha256) {
             await fs.promises.rm(part, { force: true });
             onDisk.set(file.rel, 0);
             throw new SourceAttemptError('文件 SHA256 校验不符（已删除，改从下一个源下载）', false, 'manifest');
@@ -354,6 +357,7 @@ async function fetchToPart(options: FetchToPartOptions): Promise<void> {
     stallTimer.unref?.();
   };
   const onAbort = (): void => controller.abort();
+  if (options.signal?.aborted) throw new ModelDownloadAbortedError();
   options.signal?.addEventListener('abort', onAbort, { once: true });
   arm();
   try {

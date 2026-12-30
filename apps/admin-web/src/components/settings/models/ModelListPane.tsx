@@ -26,6 +26,7 @@ import { useMessages } from '../../../i18n/messages';
 import type { ConfigNamespaceDescriptor } from '../../../types/api';
 import { useAdvancedSettings } from '../compact';
 import { MoreModelsSection } from './MoreModelsSection';
+import { LocalO55 } from './LocalO55';
 import { SavedModelListView, savedListModelOf, type EntryCheckState, type SavedListModel } from './SavedModelList';
 import { commitSavedList, removalPlan, useSavedEntryActivation, useSavedListCommit, type SavedListCommit } from './savedListWrite';
 import {
@@ -56,6 +57,7 @@ export interface ModelListPaneViewProps {
   brain?: SavedListModel;
   /** 「更多模型能力」分区（容器传 <MoreModelsSection />，单测传纯视图）。 */
   more?: ReactNode;
+  local?: ReactNode;
   /** 一键配置入口（不给 = 不出）：打开编辑器并按预设预填 / 同地址已存在时直接使用那条。 */
   onAddPreset?: (id: VoicePresetId) => void;
   onUseExisting?: (entry: SavedVoiceEndpoint, id: VoicePresetId) => void;
@@ -75,6 +77,7 @@ export function ModelListPaneView({
   voice,
   brain,
   more,
+  local,
   onAddPreset,
   onUseExisting,
   busyId,
@@ -111,6 +114,7 @@ export function ModelListPaneView({
           {...shared}
         />
       )}
+      {local}
       {brain !== undefined && <SavedModelListView model={brain} title={t.brain.title} description={t.brain.description} {...shared} />}
       {more}
     </div>
@@ -236,6 +240,7 @@ export function ModelListPane({ onAdd, onEdit, onAddPreset }: ModelListPaneProps
         {...(voiceModel !== undefined ? { voice: voiceModel } : {})}
         {...(brain.error ? {} : { brain: savedListModelOf({ role: 'brain', descriptor: brain.data, ...(items !== undefined ? { precheck: items } : {}) }, m) })}
         more={<MoreModelsSection />}
+        local={voice.data && <LocalO55 voice={voice.data} />}
         {...(onAddPreset !== undefined ? { onAddPreset, onUseExisting: handleUseExisting } : {})}
         {...(busyId !== undefined ? { busyId } : {})}
         {...(deletingId !== undefined ? { deletingId } : {})}

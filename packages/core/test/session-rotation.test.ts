@@ -586,7 +586,9 @@ describe('foreground single-init session rotation', () => {
     try {
       const address = server.address();
       if (typeof address !== 'object' || !address) throw new Error('no address');
-      live = await setup({ endpoint: `ws://127.0.0.1:${address.port}/v1/realtime` });
+      // Keep the handshake test independent of the optional SDK and UTF-8 fallback size.
+      live = await setup({ endpoint: `ws://127.0.0.1:${address.port}/v1/realtime`,
+        tokenCounter: { count: async () => ({ tokens: 10, method: 'sdk' }) } });
       await until(() => live!.states().at(-1)?.backendPhase === 'ready');
       live.text('记住我们在讨论会话切换');
       sockets[0]!.send(JSON.stringify({ type: 'response.unit.committed', metrics: { kv_cache_length: 20000 } }));

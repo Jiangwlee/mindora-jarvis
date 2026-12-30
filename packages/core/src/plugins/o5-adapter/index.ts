@@ -14,6 +14,7 @@ import { Context } from 'cordis';
 import { z } from 'zod';
 import {
   METRIC_KIND,
+  LOCAL_O55_ENDPOINT,
   O5_PROTOCOL_VERSION_V5,
   TOOL_RESULT_MAX_BYTES,
   savedVoiceEndpointSchema,
@@ -802,7 +803,7 @@ export const o5ConfigSpec = defineConfigSpec({
       const ws = new WebSocket(thirdParty
         ? buildBackendUrl({ url, dialect, mediaMode: 'audio', mossModel: '', mossUser: '', providerModel: String(config.providerModel ?? ''), refAudioLang })
         : url, {
-        headers: buildAuthHeaders(process.env, token, thirdParty ? dialect : undefined),
+        headers: url === LOCAL_O55_ENDPOINT ? {} : buildAuthHeaders(process.env, token, thirdParty ? dialect : undefined),
         handshakeTimeout: O5_CHECK_TIMEOUT_MS,
         ...(config.tlsInsecureSkipVerify === true ? { rejectUnauthorized: false } : {}),
       });
@@ -962,6 +963,26 @@ export function resolveTokenizerPython(configured: string, env: NodeJS.ProcessEn
 }
 
 export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
+  // A local FC prefill with six tools can take >30s on M5. Keep other deployments' gates unchanged.
+  private get localO55(): boolean {
+    return this.config.backendWsUrl === LOCAL_O55_ENDPOINT;
+  }
+
+  /** 以当前连接为准（建连时会附加 mode 等参数），设置页切换端点不影响进行中的会话。 */
+  get requiresCreatedForAudio(): boolean {
+    return this.ws.endpoint?.split('?', 1)[0] === LOCAL_O55_ENDPOINT;
+  }
+
+  private get gatewayOptions() {
+    const { queueGate, queueDoneTimeoutMs } = this.config;
+    return this.localO55 ? { queueGate: true, queueDoneTimeoutMs: Math.max(120_000, queueDoneTimeoutMs) }
+      : { queueGate, queueDoneTimeoutMs };
+  }
+
+  private get omniHeaders(): Record<string, string> {
+    return this.localO55 ? {} : buildAuthHeaders(process.env, this.config.backendToken);
+  }
+
   framer!: UnitFramer;
   ackQueue!: AckQueue;
   ws!: O5WsClient;
@@ -1114,11 +1135,11 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
       // 第三方 provider 按协议取鉴权头形状（gemini = x-goog-api-key）、再回退各家环境变量，且不带内部 traceparent
       headers: isThirdPartyRealtimeDialect(dialect)
         ? buildAuthHeaders(process.env, this.config.backendToken, dialect)
-        : { ...buildAuthHeaders(process.env, this.config.backendToken), traceparent: this.wsTraceparentValue },
+        : { ...this.omniHeaders, traceparent: this.wsTraceparentValue },
       tlsInsecureSkipVerify: this.config.tlsInsecureSkipVerify === true,
       // 网关队列门控：semantic-v5 走网关排队帧
-      queueGate: DIALECTS_WITH_QUEUE_GATE.includes(dialect) && this.config.queueGate !== false,
-      queueDoneTimeoutMs: this.config.queueDoneTimeoutMs,
+      queueGate: DIALECTS_WITH_QUEUE_GATE.includes(dialect) && this.gatewayOptions.queueGate !== false,
+      queueDoneTimeoutMs: this.gatewayOptions.queueDoneTimeoutMs,
       // semantic-v5 / gpt-live：session.created / session.started 前不推流
       holdInputUntilCreated: DIALECTS_HOLD_INPUT_UNTIL_CREATED.includes(dialect) || this.holdForRotation,
       // 连接 / 排队 / 冷启动期间 outbox 里的音频 unit 有上限（会话切换时新连接冷启动可达 28s）：超出丢最旧并记账
@@ -1170,7 +1191,7 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
     // 查得到排了多久、服务端 session_id、关闭原因（此前台账里没有，10-02 那次排障只能进程外旁路抓帧）
     const ws = this.ws;
     const estimator = this.contextEstimator;
-    const headers = buildAuthHeaders(process.env, this.config.backendToken);
+    const headers = this.omniHeaders;
     const tlsInsecureSkipVerify = this.config.tlsInsecureSkipVerify === true;
     this.ws.onLifecycle((event) => {
       this.recordWireFor(owner.sessionId, 'down', lifecycleWirePayload(event));
@@ -1282,9 +1303,9 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
   createPreparedSession(): PreparedSession {
     if (!isSemanticDialect(this.dialect) || !this.fcEnabled) throw new Error('两阶段预热需要 semantic-v5 FC');
     const ws = new O5WsClient(withMediaModeUrl(this.config.backendWsUrl, 'audio', this.dialect), {
-      codec: createWireCodec(this.dialect), headers: buildAuthHeaders(process.env, this.config.backendToken),
-      tlsInsecureSkipVerify: this.config.tlsInsecureSkipVerify, queueGate: this.config.queueGate,
-      holdInputUntilCreated: true, queueDoneTimeoutMs: this.config.queueDoneTimeoutMs,
+      codec: createWireCodec(this.dialect), headers: this.omniHeaders,
+      tlsInsecureSkipVerify: this.config.tlsInsecureSkipVerify, ...this.gatewayOptions,
+      holdInputUntilCreated: true,
     });
     const estimator = new LocalContextEstimator({ count: async (input) => {
       if (this.options.tokenCounter) return this.options.tokenCounter.count(input);
@@ -1302,7 +1323,7 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
       if (direction === 'in') estimator.input(payload);
     }));
     prepared.hold(ws.onEvent((event) => estimator.output(event)));
-    const headers = buildAuthHeaders(process.env, this.config.backendToken);
+    const headers = this.omniHeaders;
     const tlsInsecureSkipVerify = this.config.tlsInsecureSkipVerify === true;
     let sentAudio: { systemRef?: string; ttsPrompt?: string } | undefined;
     prepared.hold(ws.onOutbound((event) => {
@@ -1543,7 +1564,8 @@ export class O5Adapter extends ConfigurablePlugin<typeof o5ConfigSpec.schema> {
 
   /** 当前部署是否显式开启会话内动态工具定义更新扩展。 */
   get liveToolUpdateEnabled(): boolean {
-    return this.config.liveToolUpdateEnabled === true;
+    // The pinned native engine accepts tools at session.init only.
+    return !this.localO55 && this.config.liveToolUpdateEnabled === true;
   }
 
   /**

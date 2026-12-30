@@ -175,6 +175,8 @@ https://github.com/user-attachments/assets/85f3a71b-4f54-4479-89cb-bbce8528ce3e
 
 ## Quick start
 
+On Apple Silicon, [set up MiniCPM-o 5.5 Q4_K_M locally](docs/local-o55.md) from Settings → Models and endpoints. The download is about 23 GiB; allow 50 GiB for conversion. For macOS desktop control, see [LivePilot](docs/livepilot-cua.md).
+
 Download a desktop build from [Releases](https://github.com/OpenBMB/CPM-o-Desktop/releases) or run the web interface from source. See [platform support](docs/multiplatform.md) for macOS and Linux requirements and experimental Windows support.
 
 ### Run from source

@@ -27,6 +27,7 @@ import {
   type SavedVoiceEndpoint,
 } from '../src/components/settings/models/savedModels';
 import { activationPlan, mergeSavedList, removalPlan, resolveSavedListPlan } from '../src/components/settings/models/savedListWrite';
+import { localPlan } from '../src/components/settings/models/LocalO55';
 import type { ConfigFieldDescriptor, ConfigNamespaceDescriptor } from '../src/types/api';
 
 function field(key: string, value: unknown, extra: Partial<ConfigFieldDescriptor> = {}): ConfigFieldDescriptor {
@@ -56,6 +57,21 @@ function voiceDescriptor(opts: { url?: string; dialect?: string; active?: string
     ],
   };
 }
+
+describe('local MiniCPM-o 5.5 deployment', () => {
+  const endpoint = 'ws://127.0.0.1:8066/v1/realtime';
+  it('reuses an existing endpoint and keeps other profiles and credentials intact', () => {
+    const local = { ...V3, backendWsUrl: endpoint + '?mode=audio', label: 'Mac' };
+    const before = voiceDescriptor({ list: [local, LIVE], active: LIVE.id });
+    const { written } = resolveSavedListPlan('voice', before, localPlan(before, endpoint, 'Local', 'locked'));
+    expect(written).toMatchObject({ activeEntryId: local.id, backendWsUrl: endpoint, dialect: 'semantic-v5' });
+    expect(written).not.toHaveProperty('backendToken');
+    expect(written.savedEndpoints).toMatchObject([{ id: local.id, label: 'Mac' }, LIVE]);
+  });
+  it('does not mark a non-writable entry as active', () => {
+    expect(() => localPlan(voiceDescriptor({ listSource: 'file' }), endpoint, 'Local', 'locked')).toThrow('locked');
+  });
+});
 
 function brainDescriptor(opts: { endpoint?: string; model?: string; active?: string | null; list?: unknown } = {}): ConfigNamespaceDescriptor {
   const { endpoint = 'https://gw.example.com/v1', model = 'gw-model-v1', active = '', list = [LC_1, LC_2, DS] } = opts;

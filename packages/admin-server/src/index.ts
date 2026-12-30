@@ -51,6 +51,7 @@ import {
   type WireLedgerGateway,
   CODING_EVENT_FRAME,
 } from '@cpmo/protocol';
+import { createO55Deployment } from './o55';
 import {
   API_PREFIX,
   DEFAULT_PORT,
@@ -290,6 +291,8 @@ export async function createAdminServer(port: number = DEFAULT_PORT, options: Ad
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
   // 应用级接口（版本/更新/桌面动作）先于主路由挂载，不进 routes.ts
   app.use(`${API_PREFIX}/app`, createAppRouter(options.app ?? {}));
+  const o55 = createO55Deployment(() => boundPort);
+  app.use(`${API_PREFIX}/local/o55`, o55.router);
   app.use(API_PREFIX, createApiRouter(routerOptions));
   // 自带附加路由组的根路径路由：先于评测前门与静态托管挂，免得被 SPA 回退接走
   options.mountExtraRootRoutes?.(app);
@@ -450,6 +453,7 @@ export async function createAdminServer(port: number = DEFAULT_PORT, options: Ad
     port: boundPort,
     close: () =>
       new Promise<void>((resolve, reject) => {
+        const stopped = o55.stop();
         unsubscribeAll();
         // ws v8 的 close() 不断开存量连接：显式 terminate，否则长连接拖住 server.close 回调
         for (const client of wss.clients) client.terminate();
@@ -461,7 +465,7 @@ export async function createAdminServer(port: number = DEFAULT_PORT, options: Ad
         evalMount?.close();
         server.close((error) => {
           if (error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') reject(error);
-          else resolve();
+          else void stopped.then(resolve, reject);
         });
         // keep-alive 空闲连接立刻断；在途请求给 1s 收尾后强断（WebView 会长期占着 keep-alive）
         server.closeIdleConnections();

@@ -556,6 +556,8 @@ export const sessionStateMessageSchema = z.object({
   errorField: z.string().min(1).optional(),
   /** 语音模型侧准备阶段（active=true 时携带，见 SESSION_BACKEND_PHASES；缺省=未知，按 active 展示）。 */
   backendPhase: z.enum(SESSION_BACKEND_PHASES).optional(),
+  /** 模型建连期间暂停麦克风，恢复时从新采样开始，不补发静音。缺省沿用正常上行。 */
+  audioInputPaused: z.boolean().optional(),
   /**
    * 冷启动追帧（active=true 且有积压时携带；缺省 = 没有积压 / 老服务端）：session.created 到了、但等 created 期间的上行
    * 还压在 ACK 冷启动缓冲里（semantic-v5 实测 created 要 24–26 秒，created 后按每拍约 0.3 秒追 12–16 秒）。

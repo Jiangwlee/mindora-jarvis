@@ -129,6 +129,19 @@ function assertContinuous(emitted: Array<{ at: number }>, from: number, to: numb
 }
 
 describe('MicUplink', () => {
+  it('建连前暂停采集：长时间等待不触发补零，恢复后从第一个新块开始', async () => {
+    const h = harness();
+    h.uplink.setPaused(true);
+    await h.uplink.start();
+    h.opened[0]!.push(11);
+    h.clock.advanceTo(30_000);
+    expect(h.emitted).toEqual([]);
+    h.uplink.setPaused(false);
+    h.clock.advanceTo(30_000 + UPLINK_CHUNK_MS);
+    h.opened[0]!.push(22);
+    expect(h.emitted.map(chunk => chunk.mark)).toEqual([22]);
+  });
+
   it('start：真块原样发出，读电平走当前采集', async () => {
     const h = harness();
     await h.uplink.start('mic-a');

@@ -126,11 +126,11 @@ export function resolveSavedListPlan(role: ModelRole, before: ConfigNamespaceDes
 }
 
 /** 取最新 → 合并 → 一次 PUT → 让所有配置缓存失效重拉。失败原样抛出（调用方 toast）。 */
-export function commitSavedList(queryClient: QueryClient, role: ModelRole, plan: SavedListPlan): Promise<SavedListCommit> {
+export function commitSavedList(queryClient: QueryClient, role: ModelRole, plan: SavedListPlan | ((fresh: ConfigNamespaceDescriptor) => SavedListPlan)): Promise<SavedListCommit> {
   const namespace = ROLE_NAMESPACE[role];
   return enqueue(namespace, async () => {
     const before = await queryClient.fetchQuery({ queryKey: configQueryKey(namespace), queryFn: () => fetchConfigNamespace(namespace), staleTime: 0 });
-    const { written, dropped } = resolveSavedListPlan(role, before, plan);
+    const { written, dropped } = resolveSavedListPlan(role, before, typeof plan === 'function' ? plan(before) : plan);
     if (Object.keys(written).length === 0) return { before, written, dropped };
     await updateConfigNamespace(namespace, written);
     await queryClient.invalidateQueries({ queryKey: ['config'] });

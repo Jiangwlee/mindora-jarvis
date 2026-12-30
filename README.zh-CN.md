@@ -175,6 +175,8 @@ https://github.com/user-attachments/assets/85f3a71b-4f54-4479-89cb-bbce8528ce3e
 
 ## 快速开始
 
+在 Apple Silicon 上，可在「设置 → 模型与端点」[一键部署本地 MiniCPM-o 5.5 Q4_K_M](docs/local-o55.md)。下载约 23 GiB，含转换建议预留 50 GiB。macOS 桌面指令操作见 [LivePilot 使用说明](docs/livepilot-cua.md)。
+
 从 [Releases](https://github.com/OpenBMB/CPM-o-Desktop/releases) 下载桌面安装包，或从源码启动 Web 界面。macOS、Linux 的系统要求及 Windows 实验性支持情况见[平台说明](docs/multiplatform.md)。
 
 ### 从源码运行
