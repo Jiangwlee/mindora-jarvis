@@ -1,25 +1,27 @@
-# 浏览器伴读
+# Browser reading companion
 
-## 1. 启用
+English · [简体中文](reading-companion.zh-CN.md) · [Developer guide](index.md)
 
-功能默认关闭。在「设置 → 浏览器伴读」中启用并导出扩展，再在 Chromium 浏览器的扩展管理页打开开发者模式，加载已解压的目录。导出的 `config.js` 含本机连接令牌，不要提交或分享。
+## 1. Enable the extension
 
-## 2. 数据流
+The companion is off by default. Enable it in **Settings → Reading companion** and export the extension. Open the extensions page in a Chromium browser, enable Developer mode, choose **Load unpacked** and select the exported directory. Its `config.js` contains a local connection token. Do not commit or share it.
 
-[扩展](../packages/core/src/plugins/reading-companion/extension/) 读取当前标签页的内容结构，用数字编号标记段落和控件。[本机插件](../packages/core/src/plugins/reading-companion/) 通过带令牌的回环 WebSocket 与扩展通信。总开关关闭时不监听端口。
+## 2. Data flow
 
-## 3. 消息
+The [extension](../packages/core/src/plugins/reading-companion/extension/) reads the structure of the current tab and assigns numbers to paragraphs and controls. The [local plugin](../packages/core/src/plugins/reading-companion/) communicates over a token-authenticated loopback WebSocket. With the main switch off, it does not listen on a port.
 
-扩展用 `hello` 和 `ping` 建立并维持连接；命令和结果通过 `id` 配对。页面变化与用户点击以事件上报。字段见[共享协议](../packages/protocol/src/reading-companion.ts)。
+## 3. Messages
 
-## 4. 前台工具
+The extension uses `hello` and `ping` to establish and maintain the connection. Commands and results pair by `id`. Page changes and user clicks arrive as events. See the [shared protocol](../packages/protocol/src/reading-companion.ts).
 
-`page_read`、`page_highlight` 和 `page_tour` 负责读取、定位和逐步讲解。开关为 `o5-adapter.readingCompanionEnabled`。
+## 4. Foreground tools
 
-## 5. 后台工具
+`page_read`, `page_highlight` and `page_tour` read, locate and explain content step by step. The switch is `o5-adapter.readingCompanionEnabled`.
 
-`brain-tools.pageReadEnabled` 控制长文读取和导览准备。翻译与代操作独立启用。翻译会把正文发送给任务模型，点击、填写和标签页操作受工具权限策略约束。
+## 5. Background tools
 
-## 6. 配置与诊断
+`brain-tools.pageReadEnabled` controls long reads and tour preparation. Translation and browser actions have separate switches. Translation sends the page text to the task model. Tool permissions govern clicks, form entry and tab operations.
 
-端口或令牌变更后，需要重新导出并重新加载扩展。连接状态见 `GET /api/v1/reading-companion/status`。另见[配置字段](config-reference.md#reading-companion)和[工具指南](./user-guide.md)。
+## 6. Configuration and diagnostics
+
+After changing the port or token, export and reload the extension. Check `GET /api/v1/reading-companion/status` for connection status. See [settings](config-reference.md#reading-companion) and the [tool guide](user-guide.md).

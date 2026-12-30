@@ -1,39 +1,41 @@
-# 在 harness 部署本地 MiniCPM-o 5.5 Q4_K_M
+# Run MiniCPM-o 5.5 Q4_K_M locally
 
-在 Apple Silicon Mac 上打开「设置 › 模型与端点 › 本地 MiniCPM-o 5.5 · Q4_K_M」，点「一键部署并使用」。看到「已就绪」后，回到开始页，开启语音和工具调用，新建会话。端点是 `ws://127.0.0.1:8066/v1/realtime`，协议为 `semantic-v5`，无需 Token。不要同时打开旧版部署或另一个模型实例。
+English · [简体中文](local-o55.zh-CN.md) · [Developer guide](index.md)
 
-## 首次准备
+On an Apple Silicon Mac, open **Settings → Models and endpoints → Local MiniCPM-o 5.5 · Q4_K_M** and select **Deploy and use**. Once the status is **Ready**, return to the start page, enable voice and tool calling, and start a new session. The endpoint is `ws://127.0.0.1:8066/v1/realtime`, using `semantic-v5` without a token. Stop any previous deployment or other model instance first.
 
-建议 32 GB 统一内存。安装 Xcode Command Line Tools（`xcode-select --install`）与 [uv](https://docs.astral.sh/uv/getting-started/installation/)。首次构建需要 Git、Python 3.12 和 CMake 等依赖，缺少缓存时需要联网。源码运行 harness 的步骤见 [README](../README.md)。
+## First-time setup
 
-## 权重来源
+We recommend 32 GB of unified memory. Install Xcode Command Line Tools (`xcode-select --install`) and [uv](https://docs.astral.sh/uv/getting-started/installation/). The first build needs Git, Python 3.12, CMake and other dependencies. You need an internet connection for anything not cached. See the [README](../README.md) to run the harness from source.
 
-首次使用无需手动下载。公开版包含 Q4_K_M 主模型和 9 个组件，共约 23 GiB。原始主模型要转换为 LES，下载前会检查剩余下载量及转换空间，建议首次预留 50 GiB。
+## Weight sources
 
-- **自动选择**（默认）：优先使用完整的本地权重。找不到时从 [ModelScope](https://modelscope.cn/models/openbmb/MiniCPM-o-5_5-gguf) 下载，某个文件失败后自动改从 [Hugging Face](https://huggingface.co/openbmb/MiniCPM-o-5_5-gguf) 下载该文件。
-- **ModelScope / Hugging Face**：直接使用指定平台的公开版，不使用手动安装的权重。已有旧版部署、想试公开版时选这两项之一。
-- **仅本地**：只检查本地目录，不下载权重。首次编译引擎仍可能需要联网。
+No manual download is required. The public release contains the main Q4_K_M model and nine components, about 23 GiB in total. The main model needs conversion to LES. Setup checks the remaining download and conversion space before starting. Allow 50 GiB for the first installation.
 
-两个平台的文件内容相同，共用 `~/Library/Caches/cpm-harness/o55/weights/<版本>/`。下载时显示当前来源和进度，逐文件检查大小和 SHA-256 后才写入正式文件。点击「停止」保留已下载文件和未完成的 `.part`，下次部署可续传，也可切换平台继续。
+- **Automatic** (default): prefer a complete local set. Otherwise download from [ModelScope](https://modelscope.cn/models/openbmb/MiniCPM-o-5_5-gguf), retrying individual failed files on [Hugging Face](https://huggingface.co/openbmb/MiniCPM-o-5_5-gguf).
+- **ModelScope / Hugging Face**: use the public release from that platform, ignoring manually installed weights. Choose one to try the public weights alongside an older installation.
+- **Local only**: check local directories without downloading weights. The first engine build may still require internet access.
 
-### 本地目录
+Both platforms serve identical files and share `~/Library/Caches/cpm-harness/o55/weights/<version>/`. Setup shows the active source and progress, then checks each file's size and SHA-256 before moving it into place. **Stop** preserves completed files and unfinished `.part` files. Resume later, even from the other platform.
 
-「自动选择」和「仅本地」按以下顺序查找：
+### Local directories
 
-1. 启动 admin-server 时指定的 `CPM_O55_MODELS` 目录（如有）。
-2. 已有部署的 `~/o55-duplex/models`，要求主模型与组件齐全。
-3. `~/Downloads/MiniCPM-o-5.5-Q4_K_M`。
+Automatic and Local only search in this order:
 
-测试指定的本地权重时，可在仓库根目录执行 `CPM_O55_MODELS="$HOME/Downloads/MiniCPM-o-5.5-Q4_K_M" pnpm dev`，再从设置页部署。显式指定的目录缺少文件时会直接报错，不会切换到其他权重。
+1. `CPM_O55_MODELS`, if set when starting admin-server.
+2. `~/o55-duplex/models` from an existing installation, with all components present.
+3. `~/Downloads/MiniCPM-o-5.5-Q4_K_M`.
 
-目录布局（也兼容文件名里的 `5_5`）：
+To test a specific set, run `CPM_O55_MODELS="$HOME/Downloads/MiniCPM-o-5.5-Q4_K_M" pnpm dev` from the repository root and deploy from Settings. Missing files in an explicitly selected directory cause an error rather than a fallback.
+
+Expected layout (filenames using `5_5` are also accepted):
 
 ```text
-model.gguf                         # 或 MiniCPM-o-5_5-Q4_K_M.gguf
+model.gguf                         # or MiniCPM-o-5_5-Q4_K_M.gguf
 audio/MiniCPM-o-5.5-audio-F16.gguf
 vision/MiniCPM-o-5.5-vision-F16.gguf
 tts/MiniCPM-o-5.5-tts-F16.gguf
-tts/projector.gguf                 # 或 MiniCPM-o-5_5-projector-F16.gguf
+tts/projector.gguf                 # or MiniCPM-o-5_5-projector-F16.gguf
 token2wav-gguf/causal_hift.gguf
 token2wav-gguf/encoder.gguf
 token2wav-gguf/flow_extra.gguf
@@ -41,21 +43,21 @@ token2wav-gguf/flow_matching.gguf
 token2wav-gguf/prompt_cache.gguf
 ```
 
-启动时检查 GGUF 文件头和语音缓存步数。按 [llama.cpp-omni 的部署说明](https://github.com/OpenBMB/llama.cpp-omni/blob/151327f1755f0f63c5dd5e3b7ad1245d160ae09f/docs/SKILL.md) 编译固定版本的 Metal 引擎。在独立构建目录中按 5 步或 10 步缓存选择语音配置。已有 LES 权重直接复用，原始权重会转换并逐字节验证，建议额外留出至少 25 GiB。构建与转换结果缓存在 `~/Library/Caches/cpm-harness/o55/`；运行时仍需要原始目录中的组件。
+Startup checks GGUF headers and the speech cache step count. Setup builds the pinned Metal engine using the [llama.cpp-omni deployment instructions](https://github.com/OpenBMB/llama.cpp-omni/blob/151327f1755f0f63c5dd5e3b7ad1245d160ae09f/docs/SKILL.md), selecting the 5- or 10-step speech configuration in a separate build directory. Existing LES weights are reused. Conversion of raw weights includes byte-for-byte verification and needs at least 25 GiB of extra space. Builds and conversions are cached in `~/Library/Caches/cpm-harness/o55/`. Keep the original components available at runtime.
 
-## 启动与停止
+## Starting and stopping
 
-- harness 管理引擎（回环端口 19095）和本地 WebSocket 网关（8066），不需要启动 Demo 或 Python worker。端口被占用时先关闭旧实例，再重试。
-- 服务加载成功后自动保存并切换前台语音端点。若配置文件锁定了端点或部署时刷新了页面，可在解除锁定后点「使用」。后台任务模型需单独配置。
-- 一次只支持一个会话，工具在会话开始时注册。长提示词首次加载可能超过 30 秒，本地会话会等至少 120 秒。请等「模型准备中」消失再说话：收到 `session.created` 后才开启麦克风上行，准备期间的声音不缓存、不补发，也不补静音。工具调用模式可能慢于实时。
-- 「停止」可取消准备或结束部署。退出 harness 管理服务也会停止引擎。已保存的端点和缓存保留；下次使用前重新点「一键部署并使用」，或切换其他语音端点。
+- The harness manages the engine (loopback port 19095) and WebSocket gateway (8066). No demo or Python worker is needed. If a port is busy, stop the previous instance and retry.
+- After loading, the app saves and selects the foreground voice endpoint. If a file locks the endpoint or you refreshed during deployment, remove the lock if necessary and select **Use**. Configure the background task model separately.
+- Only one session can run at once. Tools register at session start. Long prompts may take over 30 seconds to load; the local session allows at least 120 seconds. **Wait for model preparation to finish before speaking.** Microphone transmission starts on `session.created`. Earlier audio is discarded without buffering, replay or silence padding. Tool calling can run slower than real time.
+- **Stop** cancels preparation or stops the deployment. Quitting the admin service also stops the engine. The endpoint and cache remain. Select **Deploy and use** again next time or switch to another voice endpoint.
 
-## 部署接口
+## Deployment API
 
-仅限本机访问管理服务：
+Access the admin service locally:
 
-- `POST /api/v1/local/o55/start`：请求体如 `{"source":"modelscope"}`。可选值为 `auto`（默认）、`modelscope`、`huggingface`、`local`。
-- `GET /api/v1/local/o55`：查询阶段、目录、端点及下载进度，不触发下载。`phase` 为 `ready` 时可以连接。
-- `POST /api/v1/local/o55/stop`：取消下载、准备或停止服务。
+- `POST /api/v1/local/o55/start`: for example, `{"source":"modelscope"}`. Choices: `auto` (default), `modelscope`, `huggingface`, `local`.
+- `GET /api/v1/local/o55`: read the phase, directories, endpoint and progress without starting a download. Connect when `phase` is `ready`.
+- `POST /api/v1/local/o55/stop`: cancel downloading or preparation, or stop the service.
 
-两个仓库的提交版本、文件路径、字节数和 SHA-256 固定在 [hubs.ts](../packages/admin-server/src/o55/hubs.ts)。更新版本时需核对两边的文件内容一致，并确认语音缓存步数与引擎匹配。
+[hubs.ts](../packages/admin-server/src/o55/hubs.ts) pins each repository revision, path, byte count and SHA-256. For updates, verify that both repositories provide identical files and the speech cache step count matches the engine.

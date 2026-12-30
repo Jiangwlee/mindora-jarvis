@@ -1,6 +1,6 @@
 /**
  * 配置注册表文案覆盖层校验：五种语言的 namespaces / fields 键必须与注册表一致（对照 docs/config.example.json 全量键；
- * 三个锁定项不在 example.json 里、但设置页会渲染，允许集合额外并入 docs/config-reference.md 中 tier=锁定 的键），
+ * 锁定项不在 example.json 里、但设置页会渲染，允许集合额外并入 docs/config-reference.zh-CN.md 中 tier=锁定 的键），
  * en 的 label / help 全量非空，其余语言 label 全量非空，任何语言不得出现多余键（防拼错）；再验 localizeDescriptor 的替换 / 回落语义。
  */
 import fs from 'node:fs';
@@ -24,36 +24,34 @@ function readExampleKeys(): { namespaces: Set<string>; keys: Set<string> } {
   return { namespaces, keys };
 }
 
-/** config-reference.md：表格行里 tier=锁定 的键（example.json 不含锁定项，但注册表 / 设置页有）。 */
-function readLockedKeys(): Set<string> {
-  const lines = fs.readFileSync(path.join(DOCS, 'config-reference.md'), 'utf8').split('\n');
-  const locked = new Set<string>();
+/** 两版配置表只翻译展示文本，保留字段、类型、默认值和档位。 */
+function readReference(file: string) {
+  const namespaces = new Set<string>();
+  const fields = new Map<string, { kind: string; value: string; tier: string }>();
+  const tiers: Record<string, string> = { 常用: 'Common', 高级: 'Advanced', 锁定: 'Locked' };
   let namespace: string | undefined;
-  for (const line of lines) {
-    const heading = /^## `([^`]+)`\s*$/.exec(line);
+  for (const line of fs.readFileSync(path.join(DOCS, file), 'utf8').split('\n')) {
+    const heading = /^## `([^`]+)`$/.exec(line);
     if (heading) {
-      namespace = heading[1];
+      namespace = heading[1]!;
+      namespaces.add(namespace);
       continue;
     }
-    const row = /^\| `([^`]+)` \| [^|]+ \| .+? \| (常用|高级|锁定) \| /.exec(line);
-    if (row && namespace !== undefined && row[2] === '锁定') locked.add(`${namespace}.${row[1]}`);
+    if (!line.startsWith('| `')) continue;
+    // 单元格内的竖线已转义（例如正则默认值），只按列分隔符拆分。
+    const [key, kind, rawValue, tier] = line.slice(2).split(' | ');
+    if (!namespace || !key || !kind || !rawValue || !tier) throw new Error(`${file}: ${line}`);
+    const name = `${namespace}.${key.slice(1, -1)}`;
+    if (fields.has(name)) throw new Error(`${file}: duplicate ${name}`);
+    const value = rawValue.replace(/( \(secret\)|（密钥）)$/, '');
+    fields.set(name, { kind, value, tier: tiers[tier] ?? tier });
   }
-  return locked;
-}
-
-/** config-reference.md 里的 namespace 标题（与 example.json 同源于注册表，二者数量必须一致——不硬编码个数）。 */
-function readReferenceNamespaces(): Set<string> {
-  const namespaces = new Set<string>();
-  for (const line of fs.readFileSync(path.join(DOCS, 'config-reference.md'), 'utf8').split('\n')) {
-    const heading = /^## `([^`]+)`\s*$/.exec(line);
-    if (heading) namespaces.add(heading[1]!);
-  }
-  return namespaces;
+  return { namespaces, fields };
 }
 
 const example = readExampleKeys();
-const lockedKeys = readLockedKeys();
-const referenceNamespaces = readReferenceNamespaces();
+const reference = readReference('config-reference.zh-CN.md');
+const lockedKeys = new Set([...reference.fields].filter(([, field]) => field.tier === 'Locked').map(([key]) => key));
 const allowedKeys = new Set([...example.keys, ...lockedKeys]);
 /**
  * 覆盖层按「合并后」取（config/<locale>.ts 的通用条目 + config/internal/*.ts 里自带插件的条目）：
@@ -71,13 +69,19 @@ const LABEL_ONLY: Record<string, ConfigOverlay> = { fr: overlayOf('fr'), ru: ove
 const CJK = /[一-鿿]/;
 
 describe('config overlay coverage', () => {
-  it('数据源自检：namespace 数以注册表生成的参考文档为准（example.json 与 config-reference.md 同源一致，含 appearance / brain-router / pet / speakerLock / rotation / foreground-memory / foreground-archive / evalBridge / evalServe）、全量键，锁定项只在参考文档里', () => {
+  it('数据源自检：namespace 数以注册表生成的参考文档为准（example.json 与 config-reference.zh-CN.md 同源一致，含 appearance / brain-router / pet / speakerLock / rotation / foreground-memory / foreground-archive / evalBridge / evalServe）、全量键，锁定项只在参考文档里', () => {
     expect(example.namespaces.size).toBeGreaterThanOrEqual(32);
-    expect([...example.namespaces].sort()).toEqual([...referenceNamespaces].sort());
+    expect([...example.namespaces].sort()).toEqual([...reference.namespaces].sort());
     for (const namespace of ['evalBridge', 'evalServe', 'interaction', 'rotation', 'foreground-memory', 'foreground-archive']) expect(example.namespaces.has(namespace), namespace).toBe(true);
     expect(example.keys.size).toBeGreaterThan(100);
     expect(lockedKeys.size).toBeGreaterThan(0);
     for (const key of lockedKeys) expect(example.keys.has(key), `${key} 应只出现在参考文档`).toBe(false);
+  });
+
+  it('中英文配置表的字段、类型、默认值和档位一致，且两版都覆盖样例及锁定项', () => {
+    const english = readReference('config-reference.md');
+    expect(new Set(reference.fields.keys())).toEqual(allowedKeys);
+    expect(english).toEqual(reference);
   });
 
   it('en：namespaces 覆盖全部 namespace 且 label / description 非空', () => {

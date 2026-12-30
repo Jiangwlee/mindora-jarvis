@@ -2,7 +2,7 @@
  * 配置注册表文案覆盖层：服务端注册表（core 插件 schema）的 namespace 标签 / 说明与字段标签 / 说明是中文原文，
  * 前端按当前语言用本目录的覆盖层替换（namespace.key 定位）。缺项回落：目标语言 → en → 服务端原文。
  *
- * 覆盖层文件（config/<locale>.ts）由 docs/config-reference.md 生成 / 翻译，键必须与注册表一致（有测试对照 config.example.json）。
+ * 覆盖层文件（config/<locale>.ts）由 docs/config-reference.zh-CN.md 生成 / 翻译，键必须与注册表一致（有测试对照 config.example.json）。
  * 自定义语言包可在 JSON 里带可选 `config` 块（{ namespaces, fields }，与 ConfigOverlay 同形）；没带就按 en 覆盖层 → 服务端原文回落。
  * 只替换展示文案（label / help / description），绝不改 key / kind / value / enumOptions。
  */

@@ -1,5 +1,5 @@
 /**
- * 配置注册表文案覆盖层（ja）：由 docs/config-reference.md（pnpm config:reference 生成）翻译而来，键与注册表一致
+ * 配置注册表文案覆盖层（ja）：由 docs/config-reference.zh-CN.md（pnpm config:reference 生成）翻译而来，键与注册表一致
  *（test/config-overlay.test.ts 对照 config.example.json 校验覆盖率）。只翻 namespace label / description 与字段 label；
  * 字段 help 不在此提供，运行时回落 en。key / enum 取值 / 默认值 / 环境变量名 / 路径 / 命令 / 工具名保持原样。
  */
@@ -215,6 +215,7 @@ export const ja: ConfigOverlay = {
     'cua.helperPath': { label: '補助プロセスのパス' },
     'cua.screenshot': { label: 'スクリーンショットを添付' },
     'cua.screenshotMaxWidth': { label: 'スクリーンショットの幅（ピクセル）' },
+    'cua.livePilotRemember': { label: 'LivePilot のセッション間メモリ' },
     'cua.screenshotReuse': { label: 'スクリーンショット再利用しきい値' },
     'cua.historyTurns': { label: '会話履歴のターン数' },
     'cua.enabled': { label: '有効' },

@@ -8,7 +8,7 @@ CPM-o Desktop is a large application with several independently testable package
 
 Small pull requests are easier to review and integrate. Please keep each pull request focused, avoid unrelated formatting, and avoid moving files unless the change requires it.
 
-After changing configuration fields, rebuild the core and its dependencies with `pnpm --filter @cpmo/core... build`, then run `pnpm config:reference`. Commit both generated files: [config-reference.md](docs/config-reference.md) and [config.example.json](docs/config.example.json).
+After changing configuration fields, update the translations in `apps/admin-web/src/i18n/config/`. Rebuild the core and its dependencies with `pnpm --filter @cpmo/core... build`, then run `pnpm config:reference`. Commit all three generated files: the [English reference](docs/config-reference.md), [Chinese reference](docs/config-reference.zh-CN.md) and [defaults](docs/config.example.json).
 
 ## Development environment
 

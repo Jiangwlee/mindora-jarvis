@@ -1,5 +1,7 @@
 # Platform support
 
+English · [简体中文](multiplatform.zh-CN.md) · [Developer guide](index.md)
+
 | Target | Package | Requirements and limits |
 | --- | --- | --- |
 | macOS · Apple silicon | `darwin-arm64` DMG | Primary desktop target. In-app screen sharing requires macOS 15 or newer. |

@@ -10,7 +10,7 @@
 
 [![直接下载安装包](https://img.shields.io/badge/%E7%9B%B4%E6%8E%A5%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E5%8C%85-2ea44f?style=flat-square&logo=github&logoColor=white)](https://github.com/OpenBMB/CPM-o-Desktop/releases)
 
-[News](#news) · [项目简介](#项目简介) · [核心能力](#核心能力) · [演示与评测](#演示与评测) · [快速开始](#快速开始) · [常见问题](#常见问题) · [社区](#社区) · [引用](#引用) · [许可证](#许可证)
+[News](#news) · [项目简介](#项目简介) · [核心能力](#核心能力) · [演示与评测](#演示与评测) · [快速开始](#快速开始) · [开发文档](docs/index.zh-CN.md) · [常见问题](#常见问题) · [社区](#社区) · [引用](#引用) · [许可证](#许可证)
 
 [English](README.md) · 简体中文
 
@@ -18,8 +18,8 @@
 
 ## News
 
-- **2026-12-30** · 💻 Apple 芯片 Mac 现已支持[一键本地部署 MiniCPM-o 5.5 Q4_K_M](docs/local-o55.md)，建议使用 32 GB 统一内存。
-- **2026-12-30** · 🎙️ [LivePilot](docs/livepilot-cua.md) 为 macOS 带来类似 Skydive 的全双工电脑操作（CUA）体验。
+- **2026-12-30** · 💻 Apple 芯片 Mac 现已支持[一键本地部署 MiniCPM-o 5.5 Q4_K_M](docs/local-o55.zh-CN.md)，建议使用 32 GB 统一内存。
+- **2026-12-30** · 🎙️ [LivePilot](docs/livepilot-cua.zh-CN.md) 为 macOS 带来类似 Skydive 的全双工电脑操作（CUA）体验。
 - **2026-12-29** · 🤗 MiniCPM-o 5.5 权重已开源，可从 [Hugging Face](https://huggingface.co/openbmb/MiniCPM-o-5_5) 或 [ModelScope](https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5) 下载。
 
 ## 项目简介
@@ -35,21 +35,21 @@ CPM-o Desktop 通过异步消息总线将实时对话与任务执行分开。后
 <img src="docs/figures/cpmo-harness-main-zh.svg" width="100%" alt="前台 MiniCPM-o 5.5 持续听说，后台任务模型调用工具和子 Agent。两者通过异步消息总线传递请求、进度和结果。" />
 
 - **前台**：MiniCPM-o 5.5 持续处理音频、视频、文字和事件，边听边说，响应打断，并直接调用轻量工具。
-- **后台**：独立的大语言模型将复杂任务拆成多个步骤，编排工具，调度本机的[子 Agent](docs/sub-agents.md) 协作。
+- **后台**：独立的大语言模型将复杂任务拆成多个步骤，编排工具，调度本机的[子 Agent](docs/sub-agents.zh-CN.md) 协作。
 - **消息总线**：前台通过 `delegate_task` 发出请求后继续听说。用户的补充要求和取消指令按任务分发，后台通过同一条总线发回进度、问题和可直接播报的摘要。
 
-音频处理、任务路由与插件接口详见[架构设计](docs/architecture.md)。
+音频处理、任务路由与插件接口详见[架构设计](docs/architecture.zh-CN.md)。
 
 ## 核心能力
 
 | 能力 | 使用方式 |
 | --- | --- |
-| 全双工对话 | 在同一会话里共享摄像头或屏幕，随时打断语音回复，也能切换到文字。可用[本机语音识别](docs/asr.md)生成转写。 |
-| 全双工电脑操作（CUA） | [LivePilot](docs/livepilot-cua.md) 一边操作 Mac，一边听你说。先说「打开下载文件夹」，趁窗口打开时接着说「把最新的两份 PDF 并排显示」。执行中也能用语音改口、暂停或叫停。 |
+| 全双工对话 | 在同一会话里共享摄像头或屏幕，随时打断语音回复，也能切换到文字。可用[本机语音识别](docs/asr.zh-CN.md)生成转写。 |
+| 全双工电脑操作（CUA） | [LivePilot](docs/livepilot-cua.zh-CN.md) 一边操作 Mac，一边听你说。先说「打开下载文件夹」，趁窗口打开时接着说「把最新的两份 PDF 并排显示」。执行中也能用语音改口、暂停或叫停。 |
 | 任务管理 | 给进行中的任务追加要求，并行启动其他任务，查看工具调用或停止任务。后台需要确认细节时，可语音回答或在屏幕上点选。 |
 | 工具与插件 | 通过 Cordis 插件扩展功能，接入 MCP 服务，或在 `tools/dynamic/` 下动态注册工具。新工具经审核后启用。 |
 | 本机 Agent | 通过 ACP 接入 Codex、Claude Code 等命令行 Agent，在已登记的工作区中运行，也可用 Git worktree 隔离改动。 |
-| 记忆与检索 | 前台只加载[精简记忆](docs/foreground-memory.md)，后台通过 SQLite 中的关键词和向量检索查找历史笔记与成果。 |
+| 记忆与检索 | 前台只加载[精简记忆](docs/foreground-memory.zh-CN.md)，后台通过 SQLite 中的关键词和向量检索查找历史笔记与成果。 |
 | 权限与诊断 | 工具调用可单次批准、会话内批准或拒绝。通过总线消息、工具日志和各阶段耗时，追踪从任务委派到语音回复的全过程。 |
 
 <details>
@@ -84,7 +84,7 @@ CPM-o Desktop 通过异步消息总线将实时对话与任务执行分开。后
   </tr>
 </table>
 
-截图使用演示数据。还可以按需启用[浏览器伴读](docs/reading-companion.md)或[桌宠](docs/desktop-pet.md)。
+截图使用演示数据。还可以按需启用[浏览器伴读](docs/reading-companion.zh-CN.md)或[桌宠](docs/desktop-pet.zh-CN.md)。
 
 </details>
 
@@ -112,7 +112,7 @@ CPM-o Desktop 通过异步消息总线将实时对话与任务执行分开。后
 
 <img src="docs/assets/readme/long-memory-zh.png" width="100%" alt="记忆页：长期记忆事件、L2 汇总提炼层与索引健康，以及两个会话的前台会话记忆压缩状态" />
 
-存档、压缩与交接细节见[前台记忆与会话切换](docs/foreground-memory.md)。
+存档、压缩与交接细节见[前台记忆与会话切换](docs/foreground-memory.zh-CN.md)。
 
 </details>
 
@@ -123,7 +123,7 @@ CPM-o Desktop 通过异步消息总线将实时对话与任务执行分开。后
 
 <img src="docs/assets/readme/reading-companion-zh.png" width="100%" alt="设置 › 浏览器伴读：已启用，等待扩展连入 127.0.0.1:18931，含导出扩展按钮与三步安装指引" />
 
-安装、权限与诊断见[浏览器伴读](docs/reading-companion.md)。
+安装、权限与诊断见[浏览器伴读](docs/reading-companion.zh-CN.md)。
 
 </details>
 
@@ -132,11 +132,11 @@ CPM-o Desktop 通过异步消息总线将实时对话与任务执行分开。后
 
 在**设置 → 桌宠 → 桌宠模式**中选择「指令操作」，再将控制方式设为 **LivePilot**。MiniCPM-o 5.5 持续听你说话，后台模型同时查看当前窗口、点击、输入并核对结果。你可以随时补充下一步，或说「等等，改成……」调整目标。手动接管键鼠会暂停操作，按 Esc 可停止。
 
-也可以使用默认的本地语音识别模式，或由 MiniCPM-o 5.5 直接控制的 Freefall 模式。配置和示例见 [LivePilot 使用说明](docs/livepilot-cua.md)。
+也可以使用默认的本地语音识别模式，或由 MiniCPM-o 5.5 直接控制的 Freefall 模式。配置和示例见 [LivePilot 使用说明](docs/livepilot-cua.zh-CN.md)。
 
 <img src="docs/assets/readme/command-mode-zh.png" width="100%" alt="设置 › 桌宠：桌宠模式下拉展开，可选「语音对话」与「指令操作（不出声）」，右侧为模式说明" />
 
-需要 macOS 桌面客户端和辅助功能权限。LivePilot 可以只读取辅助功能控件；如需截图，请在 macOS 14 或更高版本中授予屏幕录制权限。详见[桌宠](docs/desktop-pet.md)与 [CUA 配置参考](docs/config-reference.md#cua)。
+需要 macOS 桌面客户端和辅助功能权限。LivePilot 可以只读取辅助功能控件；如需截图，请在 macOS 14 或更高版本中授予屏幕录制权限。详见[桌宠](docs/desktop-pet.zh-CN.md)与 [CUA 配置参考](docs/config-reference.zh-CN.md#cua)。
 
 </details>
 
@@ -156,7 +156,7 @@ https://github.com/user-attachments/assets/985834ef-94cb-404c-bc31-2157f89417e5
 
 https://github.com/user-attachments/assets/6e38e0f3-2389-4067-b491-9018fe88b89b
 
-<p><b>用语音改代码</b>：「把背景里的山换成海滩，再加几棵椰子树。」MiniCPM-o 5.5 应声后，将修改要求交给本机的编程 Agent。它修改动画时，你可以继续对话，也可以在 <a href="docs/coding-front-door.md">Coding 前台</a>查看转写、代码差异和终端输出。</p>
+<p><b>用语音改代码</b>：「把背景里的山换成海滩，再加几棵椰子树。」MiniCPM-o 5.5 应声后，将修改要求交给本机的编程 Agent。它修改动画时，你可以继续对话，也可以在 <a href="docs/coding-front-door.zh-CN.md">Coding 前台</a>查看转写、代码差异和终端输出。</p>
 </td>
   </tr>
 </table>
@@ -184,9 +184,9 @@ https://github.com/user-attachments/assets/85f3a71b-4f54-4479-89cb-bbce8528ce3e
 
 ## 快速开始
 
-在 Apple Silicon 上，可在「设置 → 模型与端点」[一键部署本地 MiniCPM-o 5.5 Q4_K_M](docs/local-o55.md)。下载约 23 GiB，含转换建议预留 50 GiB。macOS 桌面指令操作见 [LivePilot 使用说明](docs/livepilot-cua.md)。
+在 Apple Silicon 上，可在「设置 → 模型与端点」[一键部署本地 MiniCPM-o 5.5 Q4_K_M](docs/local-o55.zh-CN.md)。下载约 23 GiB，含转换建议预留 50 GiB。macOS 桌面指令操作见 [LivePilot 使用说明](docs/livepilot-cua.zh-CN.md)。
 
-从 [Releases](https://github.com/OpenBMB/CPM-o-Desktop/releases) 下载桌面安装包，或从源码启动 Web 界面。macOS、Linux 的系统要求及 Windows 实验性支持情况见[平台说明](docs/multiplatform.md)。
+从 [Releases](https://github.com/OpenBMB/CPM-o-Desktop/releases) 下载桌面安装包，或从源码启动 Web 界面。macOS、Linux 的系统要求及 Windows 实验性支持情况见[平台说明](docs/multiplatform.zh-CN.md)。
 
 ### 从源码运行
 
@@ -200,7 +200,7 @@ pnpm -r build
 pnpm dev
 ```
 
-打开 <http://localhost:46173>。[Coding 前台](docs/coding-front-door.md)的开发地址是 <http://localhost:46180>。如需构建原生应用，参见[桌面端打包指南](desktop/README.md)。
+打开 <http://localhost:46173>。[Coding 前台](docs/coding-front-door.zh-CN.md)的开发地址是 <http://localhost:46180>。如需构建原生应用，参见[桌面端打包指南](desktop/README.md)。
 
 ### 开始语音会话
 
@@ -212,7 +212,7 @@ pnpm dev
 2. **后台任务模型**：填写兼容 OpenAI 的 API 基础地址、模型名和 API Key，点击「保存并使用」。
 3. 回到开始页，点击麦克风并允许访问。可以试着打断一次回复，再在后台任务执行时追加要求。
 
-首次启动会自动创建 SQLite 数据库。数据和设置保存在 `~/.cpm-harness`，Windows 上为 `%USERPROFILE%\.cpm-harness`。音频会发送到你选择的语音端点。文件配置与可选服务见[配置参考](docs/config-reference.md)。
+首次启动会自动创建 SQLite 数据库。数据和设置保存在 `~/.cpm-harness`，Windows 上为 `%USERPROFILE%\.cpm-harness`。音频会发送到你选择的语音端点。文件配置与可选服务见[配置参考](docs/config-reference.zh-CN.md)。
 
 ### 语言
 
@@ -226,7 +226,7 @@ mkdir -p ~/.cpm-harness/locales
 mv pt-BR.json ~/.cpm-harness/locales/pt-BR.json
 ```
 
-先修改 `native`、`english` 并翻译各条文案（带参数的文案用 `{0}`、`{1}`… 占位符）。刷新页面后，该语言会出现在语言菜单中；系统语言匹配时自动选中（如 `pt-BR` 或其他 `pt-*` 标签），缺失项回落英文。`~/.cpm-harness/locales/` 下的同名文件会覆盖随包文件；Windows 用户目录为 `%USERPROFILE%\.cpm-harness\locales`。文件格式、模板命令与限制见[语言与翻译](docs/languages.md)。
+先修改 `native`、`english` 并翻译各条文案（带参数的文案用 `{0}`、`{1}`… 占位符）。刷新页面后，该语言会出现在语言菜单中；系统语言匹配时自动选中（如 `pt-BR` 或其他 `pt-*` 标签），缺失项回落英文。`~/.cpm-harness/locales/` 下的同名文件会覆盖随包文件；Windows 用户目录为 `%USERPROFILE%\.cpm-harness\locales`。文件格式、模板命令与限制见[语言与翻译](docs/languages.zh-CN.md)。
 
 ### 常见问题
 
@@ -284,7 +284,7 @@ mv pt-BR.json ~/.cpm-harness/locales/pt-BR.json
 
 CPM-o Desktop 采用 [Apache License 2.0](LICENSE)。第三方许可、素材来源和需单独获取的组件见 [NOTICE](NOTICE) 和 [THIRD-PARTY.md](THIRD-PARTY.md)。
 
-## 💬 联系我们
+## 社区
 
 - 关于技术问题及功能请求，请提交 [GitHub Issues](https://github.com/OpenBMB/CPM-o-Desktop/issues/new/choose)。报告故障时，请附上平台、应用版本和复现步骤。
 - [贡献指南](CONTRIBUTING.md)列出了开发流程和测试命令。感谢所有[贡献者](CONTRIBUTORS.md)。

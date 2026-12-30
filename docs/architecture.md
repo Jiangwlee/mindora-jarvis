@@ -1,6 +1,8 @@
 # Runtime architecture
 
-[Product manual](./user-guide.md) · [Configuration reference](config-reference.md) · [Developer index](index.md)
+English · [简体中文](architecture.zh-CN.md) · [Developer guide](index.md)
+
+[Product manual](./user-guide.md) · [Configuration reference](config-reference.md)
 
 ## 1. Data flow
 

@@ -1,5 +1,5 @@
 /**
- * 配置注册表文案覆盖层（ru）：由 docs/config-reference.md（pnpm config:reference 生成）翻译而来，键与注册表一致
+ * 配置注册表文案覆盖层（ru）：由 docs/config-reference.zh-CN.md（pnpm config:reference 生成）翻译而来，键与注册表一致
  *（test/config-overlay.test.ts 对照 config.example.json 校验覆盖率）。只翻 namespace label / description 与字段 label；
  * 字段 help 不在此提供，运行时回落 en。key / enum 取值 / 默认值 / 环境变量名 / 路径 / 命令 / 工具名保持原样。
  */
@@ -215,6 +215,7 @@ export const ru: ConfigOverlay = {
     'cua.helperPath': { label: 'Путь к вспомогательному процессу' },
     'cua.screenshot': { label: 'Прикладывать снимок экрана' },
     'cua.screenshotMaxWidth': { label: 'Ширина снимка (пикселей)' },
+    'cua.livePilotRemember': { label: 'Память LivePilot между сеансами' },
     'cua.screenshotReuse': { label: 'Порог повторного использования снимка' },
     'cua.historyTurns': { label: 'Раунды истории диалога' },
     'cua.enabled': { label: 'Включено' },

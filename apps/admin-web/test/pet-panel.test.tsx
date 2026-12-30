@@ -8,7 +8,7 @@
  *   + 元素树上直接触发下拉 onChange / 按钮 onClick；预览页脚一行；
  * - 文案：六语都有完整的 pet 面板文案，枚举显示名与契约取值一一对应，非中文语言不串中文；配置覆盖层五语都有 pet 的 namespace 与 15 个字段
  *  （不依赖 docs/config.example.json 是否已重新生成——那份对照在 config-overlay.test.ts）；提示里引用的字段名 = 同一语言表单里显示的标签
- *  （zh 取 docs/config-reference.md 的注册表原文「标签：说明」，其余取覆盖层）。
+ *  （zh 取 docs/config-reference.zh-CN.md 的注册表原文「标签：说明」，其余取覆盖层）。
  * 本仓库前端测试不带 DOM 环境：交互用「展开元素树 + 调 onChange / onClick」的方式，不渲染 antd 内部。
  */
 import fs from 'node:fs';
@@ -75,10 +75,10 @@ const INDEX_FILE = path.resolve(__dirname, '../public/pet/role-packages/index.js
 const INDEX_JSON = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf8')) as { roles: Array<Record<string, unknown>> };
 /** 清单里该被收下的角色 id（跳过 disabled: true，按展示顺序）——独立于被测的 parseRoleIndex 算一遍。 */
 const REGISTRY_ROLES = INDEX_JSON.roles.filter((role) => role.disabled !== true).map((role) => String(role.id));
-const REFERENCE_FILE = path.resolve(__dirname, '../../../docs/config-reference.md');
+const REFERENCE_FILE = path.resolve(__dirname, '../../../docs/config-reference.zh-CN.md');
 const OVERLAYS = { en: enConfig, fr: frConfig, ru: ruConfig, ja: jaConfig, ko: koConfig };
 
-/** zh 的 pet 字段标签 = 注册表原文：从 docs/config-reference.md 的 pet 段表格解析（说明列是「标签：说明」）。 */
+/** zh 的 pet 字段标签 = 注册表原文：从 docs/config-reference.zh-CN.md 的 pet 段表格解析（说明列是「标签：说明」）。 */
 function zhPetLabels(): Record<string, string> {
   const out: Record<string, string> = {};
   let inPet = false;

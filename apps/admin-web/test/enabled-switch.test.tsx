@@ -3,7 +3,7 @@
  * - 识别：键 enabled 且标签是通用的「启用」/「启用（危险）」（当前语言 / en 回落 / 中文原文三种形态）；标签自带对象名的不动；
  * - 行名：「启用 + 组名」（中文遇到拉丁开头的组名加空格）；危险开关「启用 + 组名（危险）」；权限面专名「启用授权确认」；
  * - 关闭确认：危险开关正文 = 注册表说明（为空用通用一句）；授权确认说明「所有工具都不再询问，等同放手档」；普通开关不确认；
- * - 覆盖层一致性：注册表通用标签（docs/config-reference.md 里 enabled 行的中文标签）在五种语言覆盖层里都翻成该语言的 bare / danger，
+ * - 覆盖层一致性：注册表通用标签（docs/config-reference.zh-CN.md 里 enabled 行的中文标签）在五种语言覆盖层里都翻成该语言的 bare / danger，
  *   否则前端认不出来；
  * - 静态渲染：数据分发 / 会话接入 / 权限的开关在行里是「启用 + 组名」+ 确认开关，行内不出后果说明；普通开关是原生 Switch；
  * - 组名「会话接入」不再带「与提示词」（提示词已迁到「系统提示词」组）。
@@ -73,9 +73,9 @@ describe('enabledKindOf / enabledSwitchOf', () => {
   });
 });
 
-/** config-reference.md 里 enabled 行的中文标签：`| \`enabled\` | boolean | … | 档位 | 标签：说明 |`。 */
+/** config-reference.zh-CN.md 里 enabled 行的中文标签：`| \`enabled\` | boolean | … | 档位 | 标签：说明 |`。 */
 function referenceEnabledLabels(): Map<string, string> {
-  const lines = fs.readFileSync(path.resolve(__dirname, '../../../docs/config-reference.md'), 'utf8').split('\n');
+  const lines = fs.readFileSync(path.resolve(__dirname, '../../../docs/config-reference.zh-CN.md'), 'utf8').split('\n');
   const labels = new Map<string, string>();
   let namespace: string | undefined;
   for (const line of lines) {

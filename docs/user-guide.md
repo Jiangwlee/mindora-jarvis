@@ -1,9 +1,9 @@
 # CPM-o Desktop user guide
 
+English · [简体中文](user-guide.zh-CN.md) · [Developer guide](index.md)
+
 > For people who install the desktop app from Releases and use it day to day. To build it yourself, work on the
 > code or contribute, start with the [README](../README.md) and [CONTRIBUTING](../CONTRIBUTING.md).
->
-> 中文版：[user-guide.zh-CN.md](user-guide.zh-CN.md).
 >
 > This guide uses the labels of the English interface. The interface ships in English / 简体中文 / Français /
 > Русский / 日本語 / 한국어, follows your system language and switches without a reload (the coding front door is
@@ -62,7 +62,7 @@ Three things worth knowing up front:
 
 ### 2.1 Where to get it
 
-Download from the [Releases](../../../releases) page. Each release provides:
+Download from the [Releases](https://github.com/OpenBMB/CPM-o-Desktop/releases) page. Each release provides:
 
 | File | Platform |
 | --- | --- |
@@ -149,7 +149,7 @@ All data, configuration and logs live in one directory, and uninstalling does no
 | Windows | `%USERPROFILE%\.cpm-harness` |
 
 Inside: `data/` (SQLite database: conversations, recordings, memory, artifacts), `logs/desktop.log` (app log),
-`config.json` (optional hand-written config), `models/` (on-device speech models and the like). Settings › Data
+[`config.json`](config-reference.md) (optional hand-written config), `models/` (on-device speech models and the like). Settings › Data
 & privacy › Data locations can reveal each of them in your file manager, and can export the current config with
 secrets redacted.
 
@@ -237,13 +237,10 @@ Then these fields:
 | `semantic-v5` | MiniCPM-o 5.5 realtime deployments (audio / omni) | not needed — the built-in voice is chosen with `ref_audio_lang` (`zh` / `en`) |
 | `gpt-live` / `moss-live` / `gemini-live` / `qwen-omni-realtime` | fixed when you pick those providers | not needed |
 
-Two conveniences:
+**Test connection** performs a real handshake with the values on the page (GPT-Live only shakes hands and
+never opens a session). Save once it passes.
 
-- **Test connection** performs a real handshake with the values on the page (GPT-Live only shakes hands and
-  never opens a session). Save once it passes.
-
-> How to build or obtain a MiniCPM-o realtime endpoint is not covered by this repository (to be added). This
-> guide covers the client side only.
+> On Apple Silicon Macs, you can [deploy MiniCPM-o 5.5 locally](local-o55.md) from Settings → Models and endpoints. For other providers, see [foreground providers](frontend-providers.md).
 
 ### 4.2 The task model (required)
 
@@ -674,6 +671,8 @@ directly.
 - **Hit log**: what happened when a rule fired.
 
 ### 8.7 Desktop pet
+
+On macOS, use [LivePilot](livepilot-cua.md) in command mode to control your computer by voice. The guide covers permissions, screenshots and how to pause or stop actions.
 
 A small character in the bottom-right corner, on by default in the desktop app. Click it to start a voice
 session — the same session as the conversation page.

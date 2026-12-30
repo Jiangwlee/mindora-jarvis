@@ -1,5 +1,5 @@
 /**
- * 配置注册表文案覆盖层（ko）：由 docs/config-reference.md（pnpm config:reference 生成）翻译而来，键与注册表一致
+ * 配置注册表文案覆盖层（ko）：由 docs/config-reference.zh-CN.md（pnpm config:reference 生成）翻译而来，键与注册表一致
  *（test/config-overlay.test.ts 对照 config.example.json 校验覆盖率）。只翻 namespace label / description 与字段 label；
  * 字段 help 不在此提供，运行时回落 en。key / enum 取值 / 默认值 / 环境变量名 / 路径 / 命令 / 工具名保持原样。
  */
@@ -215,6 +215,7 @@ export const ko: ConfigOverlay = {
     'cua.helperPath': { label: '보조 프로세스 경로' },
     'cua.screenshot': { label: '스크린샷 첨부' },
     'cua.screenshotMaxWidth': { label: '스크린샷 너비(픽셀)' },
+    'cua.livePilotRemember': { label: 'LivePilot 세션 간 메모리' },
     'cua.screenshotReuse': { label: '스크린샷 재사용 임계값' },
     'cua.historyTurns': { label: '대화 기록 턴 수' },
     'cua.enabled': { label: '활성화' },

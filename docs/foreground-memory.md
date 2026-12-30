@@ -1,16 +1,18 @@
-# 前台记忆与会话切换
+# Foreground memory and session handoff
 
-前台记忆为新连接提供有限的对话上下文。后台长期记忆另行维护，见[架构](architecture.md)。使用说明见[前后台记忆](./user-guide.md)。
+English · [简体中文](foreground-memory.zh-CN.md) · [Developer guide](index.md)
 
-| 组件 | 行为 |
+Foreground memory gives a new connection a bounded amount of conversation context. The background maintains long-term memory separately. See the [architecture](architecture.md) and [user guide](user-guide.md).
+
+| Component | Behavior |
 | --- | --- |
-| [原始存档](config-reference.md#foreground-archive) | 默认关闭。启用后将音视频和消息写入本机 `foreground-l0/`，不自动按容量清理。关闭只影响后续会话；删除会话会删除对应存档。 |
-| [文本压缩](config-reference.md#foreground-memory) | 从 `session_transcript` 读取已提交文本，分批提取摘要和带来源的事件。原始媒体不会自动进入文本摘要。 |
-| 检索 | `retrieve_memory` 按事件标题检索，返回相关事件原文。向量缺失时关键词检索仍可用。 |
-| [会话切换](config-reference.md#rotation) | `rotation.enabled` 默认关闭。启用后根据端点用量或本地估算判断何时切换。`text` 使用模型压缩，`recent` 携带近期原文。 |
+| [Raw archive](config-reference.md#foreground-archive) | Off by default. Saves media and messages locally in `foreground-l0/` without size-based cleanup. Disabling affects future sessions only. Deleting a session deletes its archive. |
+| [Text compression](config-reference.md#foreground-memory) | Reads committed text from `session_transcript` in batches and extracts summaries and events with source references. It does not automatically summarize raw media. |
+| Retrieval | `retrieve_memory` searches titles and returns the original text of relevant events. Keyword search still works without vectors. |
+| [Rotation](config-reference.md#rotation) | `rotation.enabled` defaults to off. When enabled, usage from the endpoint or a local estimate determines when to switch. `text` uses model compression; `recent` carries recent text verbatim. |
 
-## 连接交接
+## Connection handoff
 
-两阶段预热需要支持独立事件的音频会话，并开启工具调用。旧连接继续处理输入，新连接先加载记忆；在对话停顿时同步增量并等待确认。诊断事件 `prefill_ready` 表示预热完成，`prefill_promoted` 才表示接管成功。
+Two-stage prewarming requires an audio session with standalone events and tool calling enabled. The old connection continues to process input while the new one loads memory. During a pause, the bridge synchronizes changes and waits for confirmation. The diagnostic event `prefill_ready` means the new connection is warm; only `prefill_promoted` confirms that it took over.
 
-保持任务身份与模型调用 ID 分离。切换期间后台任务可以继续，但旧连接的调用 ID 不能作为新连接的工具结果回填。详见 [交接逻辑](../packages/core/src/plugins/interaction-bridge/handoff-delta.ts) 和 [会话切换插件](../packages/core/src/plugins/session-rotation/)。
+Keep task identities separate from model call IDs. Background tasks can continue during handoff, but a call ID from the old connection cannot carry a tool result on the new one. See [handoff logic](../packages/core/src/plugins/interaction-bridge/handoff-delta.ts) and the [rotation plugin](../packages/core/src/plugins/session-rotation/).

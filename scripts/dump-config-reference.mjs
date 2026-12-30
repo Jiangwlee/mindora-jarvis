@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 从真实插件注册表生成配置文件参考（docs/config-reference.md + docs/config.example.json）。
+ * 从真实插件注册表生成配置文件参考（中英文配置参考 + docs/config.example.json）。
  *
  * 数据源 = ConfigRegistry.describeAll()：各插件 spec 的 schema / defaults / uiHints——
  * 文档与代码同源，改了配置面重跑本脚本即可（pnpm config:reference）。
@@ -8,6 +8,7 @@
  */
 import fs from 'node:fs';
 import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +17,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
 const selfPath = fileURLToPath(import.meta.url);
 const OUT_MD = path.join(repoRoot, 'docs', 'config-reference.md');
+const OUT_ZH = path.join(repoRoot, 'docs', 'config-reference.zh-CN.md');
 const OUT_JSON = path.join(repoRoot, 'docs', 'config.example.json');
 
 /**
@@ -90,7 +92,7 @@ async function loadExtraVariants() {
 
 function validateExtraVariants(variants) {
   const names = new Set();
-  const outputs = new Set([OUT_MD, OUT_JSON]);
+  const outputs = new Set([OUT_MD, OUT_ZH, OUT_JSON]);
   for (const variant of variants) {
     if (!variant || typeof variant !== 'object' || typeof variant.name !== 'string' || !variant.name.trim()) {
       throw new Error('config-reference-extra-outputs.mjs 中的每个产物必须有非空 name');
@@ -149,7 +151,7 @@ if (VARIANT_NAME !== '' && VARIANT === undefined) {
 }
 const OUTPUT_MD = VARIANT?.mdPath ?? OUT_MD;
 const OUTPUT_JSON = VARIANT?.jsonPath ?? OUT_JSON;
-const OUTPUTS = [OUTPUT_MD, OUTPUT_JSON];
+const OUTPUTS = VARIANT ? [OUTPUT_MD, OUTPUT_JSON] : [OUT_MD, OUT_ZH, OUT_JSON];
 
 // 父进程壳：子进程装载一次插件注册表；原生模块（onnxruntime / sherpa）在进程退出期会抛 Napi 异常，
 // 让子进程以 134 退出——以「所选产物都在本次运行中更新」为成功判据，父进程给出干净的 0/1。
@@ -280,90 +282,125 @@ try {
   const gateway = core.createConfigGateway(app.ctx.configRegistry, app.ctx.configCenter);
   const describe = () => gateway.describeAll().sort((a, b) => a.namespace.localeCompare(b.namespace));
 
-  const render = (namespaces) => {
-  const md = [];
-  md.push('# 配置文件参考（config.json）');
-  md.push('');
-  if (VARIANT === undefined) {
-    md.push('> 本文件由 `pnpm config:reference` 从插件注册表自动生成，勿手改；改配置面后重跑。');
-    md.push('> 内部默认只生成这一套；各发行树的配置参考必须在导出阶段按发行口径显式重新生成（`CPM_CONFIG_REFERENCE_VARIANT=<变体> pnpm config:reference`）。');
-  } else {
-    md.push('> 本文件由发行树的导出阶段从插件注册表显式生成，勿手改；改配置面后按导出流程重生成。');
-    md.push(`> 这是本发行树（\`${VARIANT.name}\`）的配置参考：默认值取自本树的发行口径，内部默认生成步骤不会写入这一份。`);
-  }
-  md.push('');
-  md.push('**根文件路径**：`CPM_CONFIG_FILE`（默认 `~/.cpm-harness/config.json`；沙盒启动器默认 `$CPMO_HOME/config.json`）。');
-  md.push('');
-  md.push('**结构**：`{ "<namespace>": { "<key>": <value> } }`，键与设置页字段同名，值类型见下表。根文件可用 `$include` 拆分职责：');
-  md.push('');
-  md.push('```json');
-  md.push('{');
-  md.push('  "$include": ["./config/foreground.json", "./config/background.json", "./config/tools.json"],');
-  md.push('  "interaction": { "frontendTextMaxChars": 200 }');
-  md.push('}');
-  md.push('```');
-  md.push('');
-  md.push('include 路径相对声明它的文件解析，可嵌套；按数组顺序合并，后面的覆盖前面的，当前文件再覆盖全部 include。同一 namespace 按 key 浅合并。');
-  md.push('');
-  md.push('**优先级**：合并后的配置文件层 > 设置页/配置中心（SQLite）> 代码默认值——有配置文件就优先走配置，但只对文件里实际写了的键；这些键在设置页标「配置文件」且只读（设置页 / 工具页写入返回 400 并指明来源文件），没写的键照旧由设置页管理。密钥取值链：配置文件 > 配置中心 > 环境变量（每级空串视为未提供）。');
-  md.push('');
-  md.push('**工具开关**：前台原生工具用 `o5-adapter.*Enabled`，后台内建工具用 `brain-tools.*Enabled`，所有工具还可用 `tools.switchOverrides.<工具名>.frontend/background/skill` 控制表面。内建工具实际状态取原生开关与对应表面开关的逻辑与；动态工具取审核/激活状态与表面开关的逻辑与。');
-  md.push('');
-  md.push('**规则**：');
-  md.push('- 根文件和 include 只在启动时读一次（改文件需重启）；文件值不进配置中心、不产生版本历史；');
-  md.push('- 根上以 `$` 开头的非对象项（如 `"$comment"` 说明串、`"$redacted"` 清单）加载时忽略，可放说明文字；');
-  md.push('- include 缺失、损坏、非法或循环引用会被跳过，不阻断启动；`GET /api/v1/config/source` 返回实际加载文件与错误；');
-  md.push('- 未知键 / 锁定项（`locked`）/ 校验失败的值启动时被丢弃并打日志，同一接口可查看被丢弃的键；');
-  md.push('- 每个配置面都自动带 `enabled`（插件级开关），关闭后能力方法返回「已停用」降级说明；');
-  md.push('- `secret` 字段可写明文（沙盒单机库语义），GUI 只回脱敏形态；也可改走对应环境变量。文件里留空 `""` 的密钥（及键名形似凭据的留空项）视为未提供，沿用设置页 / 环境变量；');
-  md.push('- 当前配置可导出成本文件格式：`GET /api/v1/config/export`（永远脱敏；只含真正改过——配置文件提供或 `configs.version > 1`——且与默认值不同的项）或 `node scripts/export-config.mjs --db <库> [--out <file>] [--all | --non-default] [--exclude <ns.key|ns>]… [--set <ns.key>=<json值>]… [--include-secrets]`。');
-  md.push('');
-  md.push('全量默认值样例：[`config.example.json`](./config.example.json)——**只挑要固定的键**抄进自己的配置文件：文件里写了的键会优先于设置页并在设置页锁定，照单全抄会把整个设置页锁成只读；缺省即代码默认值。');
-  md.push('');
-  md.push('## 目录');
-  md.push('');
-  for (const ns of namespaces) md.push(`- [\`${ns.namespace}\`](#${ns.namespace}) — ${ns.label}`);
-  md.push('');
-
-  const example = {
-    $comment:
-      VARIANT === undefined
-        ? '全量默认值样例（pnpm config:reference 生成）：只挑要固定的键抄进 ~/.cpm-harness/config.json——文件里写了的键优先于设置页并在设置页锁定；密钥留空即沿用设置页 / 环境变量。根上以 $ 开头的说明项加载时忽略。各发行树的参考须在导出阶段按本树发行口径显式生成。'
-        : `本发行树（${VARIANT.name}）的全量默认值样例（导出阶段按本树发行口径生成）：只挑要固定的键抄进配置文件；文件里写了的键优先于设置页并在设置页锁定；密钥留空即沿用设置页 / 环境变量。根上以 $ 开头的说明项加载时忽略。`,
-  };
-  const tierLabel = { common: '常用', advanced: '高级', locked: '锁定' };
-  const fmt = (value) => {
-    const text = JSON.stringify(value);
-    if (text === undefined) return '';
-    const oneLine = text.replace(/\|/g, '\\|');
-    return oneLine.length > 80 ? `\`${oneLine.slice(0, 77)}…\`` : `\`${oneLine}\``;
-  };
-  const escapeCell = (text) => String(text ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
-
-  for (const ns of namespaces) {
-    md.push(`## \`${ns.namespace}\``);
-    md.push('');
-    md.push(`**${ns.label}**${ns.description ? ` — ${ns.description}` : ''}`);
-    md.push('');
-    md.push('| 键 | 类型 | 默认值 | 档位 | 说明 |');
-    md.push('| --- | --- | --- | --- | --- |');
-    const values = {};
-    for (const field of ns.fields) {
-      const kind = field.kind === 'enum' ? `enum(${(field.enumOptions ?? []).join(' / ')})` : field.kind;
-      const isSecret = field.kind === 'secret';
-      const defaultValue = isSecret ? '' : field.defaultValue;
-      const tier = tierLabel[field.uiHint.tier] ?? field.uiHint.tier;
-      const note = [field.uiHint.help ?? '', field.uiHint.tier === 'locked' && field.uiHint.lockReason ? `锁定原因：${field.uiHint.lockReason}` : '']
-        .filter(Boolean)
-        .join(' ');
-      md.push(`| \`${field.key}\` | ${kind} | ${isSecret ? '`""`（密钥）' : fmt(defaultValue)} | ${tier} | ${escapeCell(field.uiHint.label)}${note ? `：${escapeCell(note)}` : ''} |`);
-      if (field.uiHint.tier !== 'locked') values[field.key] = defaultValue;
+  // The public tree already contains the overlay defaults; keep its release headers on regeneration.
+  const edition = VARIANT?.name ?? (fs.existsSync(EXTRA_OUTPUTS_FILE) ? undefined : 'overlay');
+  const render = (namespaces, en) => {
+    const md = [];
+    if (en) {
+      md.push('# Configuration reference (`config.json`)', '', 'English · [简体中文](config-reference.zh-CN.md) · [Developer guide](index.md)', '');
+      md.push('> Generated from the plugin registry by `pnpm config:reference`. Update the registry or English settings text and regenerate both references. Do not edit the tables by hand.', '');
+      if (edition) md.push(`> Defaults reflect the \`${edition}\` release profile.`, '');
+      md.push('**Root file:** `CPM_CONFIG_FILE` (default: `~/.cpm-harness/config.json`; sandbox launcher: `$CPMO_HOME/config.json`).', '');
+      md.push('**Structure:** `{ "<namespace>": { "<key>": <value> } }`. Keys match the settings fields. Use `$include` to split the configuration across files:', '');
+    } else {
+      md.push('# 配置文件参考（config.json）');
+      md.push('');
+      if (!VARIANT) md.push('[English](config-reference.md) · 简体中文 · [开发文档](index.zh-CN.md)', '');
+      if (edition === undefined) {
+        md.push('> 本文件由 `pnpm config:reference` 从插件注册表自动生成，勿手改；改配置面后重跑。');
+        md.push('> 内部默认只生成这一套；各发行树的配置参考必须在导出阶段按发行口径显式重新生成（`CPM_CONFIG_REFERENCE_VARIANT=<变体> pnpm config:reference`）。');
+      } else {
+        md.push('> 本文件由发行树的导出阶段从插件注册表显式生成，勿手改；改配置面后按导出流程重生成。');
+        md.push(`> 这是本发行树（\`${edition}\`）的配置参考：默认值取自本树的发行口径，内部默认生成步骤不会写入这一份。`);
+      }
+      md.push('');
+      md.push('**根文件路径**：`CPM_CONFIG_FILE`（默认 `~/.cpm-harness/config.json`；沙盒启动器默认 `$CPMO_HOME/config.json`）。');
+      md.push('');
+      md.push('**结构**：`{ "<namespace>": { "<key>": <value> } }`，键与设置页字段同名，值类型见下表。根文件可用 `$include` 拆分职责：');
+      md.push('');
     }
+    md.push('```json');
+    md.push('{');
+    md.push('  "$include": ["./config/foreground.json", "./config/background.json", "./config/tools.json"],');
+    md.push('  "interaction": { "frontendTextMaxChars": 200 }');
+    md.push('}');
+    md.push('```');
     md.push('');
-    example[ns.namespace] = values;
-  }
+    if (en) {
+      md.push(
+        'Each include is relative to the file that declares it. Includes can nest. Later entries override earlier ones, and the including file overrides them all. Within a namespace, keys merge shallowly.', '',
+        '**Precedence:** file → Settings (SQLite) → code defaults. Only keys set in a file become read-only in Settings. Writes to them from Settings or Tools return HTTP 400 and identify the source file. Secrets use file → Settings → environment, skipping empty strings.', '',
+        '**Tool switches:** use `o5-adapter.*Enabled` for native foreground tools and `brain-tools.*Enabled` for built-in background tools. Use `tools.switchOverrides.<tool>.frontend/background/skill` for individual surfaces. A built-in tool needs both switches on. A dynamic tool must also be approved and active.', '',
+        '**Loading and exporting:**', '',
+        '- Restart after changing the root file or any include. File values are not written to the settings database or its version history.',
+        '- Non-object root entries beginning with `$`, such as `$comment` and `$redacted`, are ignored.',
+        '- Missing, malformed, invalid or circular includes are skipped. Check `GET /api/v1/config/source` for loaded files, errors and rejected keys.',
+        '- Unknown keys, locked fields and invalid values are discarded and logged at startup.',
+        '- Each namespace has an `enabled` switch. When disabled, the plugin reports that the capability is unavailable.',
+        '- The UI masks secrets. A file can contain plaintext secrets or leave them to the environment. Empty secret or credential-like values do not override existing settings.',
+        '- `GET /api/v1/config/export` always redacts secrets. It exports only non-default values supplied by a file or changed in Settings (`configs.version > 1`). The CLI also supports `node scripts/export-config.mjs --db <database> [--out <file>] [--all | --non-default] [--exclude <ns.key|ns>]… [--set <ns.key>=<json>]… [--include-secrets]`.', '',
+        'Copy **only the keys you want to pin** from [the full defaults](config.example.json). Copying the entire file makes all those settings read-only.', '',
+        '## Contents', '',
+      );
+    } else {
+      md.push('include 路径相对声明它的文件解析，可嵌套；按数组顺序合并，后面的覆盖前面的，当前文件再覆盖全部 include。同一 namespace 按 key 浅合并。');
+      md.push('');
+      md.push('**优先级**：合并后的配置文件层 > 设置页/配置中心（SQLite）> 代码默认值——有配置文件就优先走配置，但只对文件里实际写了的键；这些键在设置页标「配置文件」且只读（设置页 / 工具页写入返回 400 并指明来源文件），没写的键照旧由设置页管理。密钥取值链：配置文件 > 配置中心 > 环境变量（每级空串视为未提供）。');
+      md.push('');
+      md.push('**工具开关**：前台原生工具用 `o5-adapter.*Enabled`，后台内建工具用 `brain-tools.*Enabled`，所有工具还可用 `tools.switchOverrides.<工具名>.frontend/background/skill` 控制表面。内建工具实际状态取原生开关与对应表面开关的逻辑与；动态工具取审核/激活状态与表面开关的逻辑与。');
+      md.push('');
+      md.push('**规则**：');
+      md.push('- 根文件和 include 只在启动时读一次（改文件需重启）；文件值不进配置中心、不产生版本历史；');
+      md.push('- 根上以 `$` 开头的非对象项（如 `"$comment"` 说明串、`"$redacted"` 清单）加载时忽略，可放说明文字；');
+      md.push('- include 缺失、损坏、非法或循环引用会被跳过，不阻断启动；`GET /api/v1/config/source` 返回实际加载文件与错误；');
+      md.push('- 未知键 / 锁定项（`locked`）/ 校验失败的值启动时被丢弃并打日志，同一接口可查看被丢弃的键；');
+      md.push('- 每个配置面都自动带 `enabled`（插件级开关），关闭后能力方法返回「已停用」降级说明；');
+      md.push('- `secret` 字段可写明文（沙盒单机库语义），GUI 只回脱敏形态；也可改走对应环境变量。文件里留空 `""` 的密钥（及键名形似凭据的留空项）视为未提供，沿用设置页 / 环境变量；');
+      md.push('- 当前配置可导出成本文件格式：`GET /api/v1/config/export`（永远脱敏；只含真正改过——配置文件提供或 `configs.version > 1`——且与默认值不同的项）或 `node scripts/export-config.mjs --db <库> [--out <file>] [--all | --non-default] [--exclude <ns.key|ns>]… [--set <ns.key>=<json值>]… [--include-secrets]`。');
+      md.push('');
+      md.push('全量默认值样例：[`config.example.json`](./config.example.json)——**只挑要固定的键**抄进自己的配置文件：文件里写了的键会优先于设置页并在设置页锁定，照单全抄会把整个设置页锁成只读；缺省即代码默认值。');
+      md.push('');
+      md.push('## 目录');
+      md.push('');
+    }
+    const namespaceText = (ns) => en ? en.namespaces[ns.namespace] : ns;
+    for (const ns of namespaces) md.push(`- [\`${ns.namespace}\`](#${ns.namespace.toLowerCase()}) — ${namespaceText(ns).label}`);
+    md.push('');
 
-  return { md: md.join('\n'), json: `${JSON.stringify(example, null, 2)}\n` };
+    const example = {
+      $comment:
+        edition === undefined
+          ? '全量默认值样例（pnpm config:reference 生成）：只挑要固定的键抄进 ~/.cpm-harness/config.json——文件里写了的键优先于设置页并在设置页锁定；密钥留空即沿用设置页 / 环境变量。根上以 $ 开头的说明项加载时忽略。各发行树的参考须在导出阶段按本树发行口径显式生成。'
+          : `本发行树（${edition}）的全量默认值样例（导出阶段按本树发行口径生成）：只挑要固定的键抄进配置文件；文件里写了的键优先于设置页并在设置页锁定；密钥留空即沿用设置页 / 环境变量。根上以 $ 开头的说明项加载时忽略。`,
+    };
+    const tierLabel = en ? { common: 'Common', advanced: 'Advanced', locked: 'Locked' } : { common: '常用', advanced: '高级', locked: '锁定' };
+    const fmt = (value) => {
+      const text = JSON.stringify(value);
+      if (text === undefined) return '';
+      const oneLine = text.replace(/\|/g, '\\|');
+      return oneLine.length > 80 ? `\`${oneLine.slice(0, 77)}…\`` : `\`${oneLine}\``;
+    };
+    const escapeCell = (text) => String(text ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+
+    for (const ns of namespaces) {
+      md.push(`## \`${ns.namespace}\``);
+      md.push('');
+      const { label, description } = namespaceText(ns);
+      md.push(`**${label}**${description ? ` — ${description}` : ''}`);
+      md.push('');
+      md.push(en ? '| Key | Type | Default | Tier | Description |' : '| 键 | 类型 | 默认值 | 档位 | 说明 |');
+      md.push('| --- | --- | --- | --- | --- |');
+      const values = {};
+      for (const field of ns.fields) {
+        const kind = field.kind === 'enum' ? `enum(${(field.enumOptions ?? []).join(' / ')})` : field.kind;
+        const isSecret = field.kind === 'secret';
+        const defaultValue = isSecret ? '' : field.defaultValue;
+        const tier = tierLabel[field.uiHint.tier] ?? field.uiHint.tier;
+        const text = en ? en.fields[`${ns.namespace}.${field.key}`] : field.uiHint;
+        if (!text?.label || (en && !text.help)) throw new Error(`Missing config text: ${ns.namespace}.${field.key}`);
+        // The English overlay already includes the reason in the field help.
+        const lock = !en && field.uiHint.tier === 'locked' && field.uiHint.lockReason;
+        const note = [text.help, lock && `锁定原因：${lock}`].filter(Boolean).join(' ');
+        const value = isSecret ? (en ? '`""` (secret)' : '`""`（密钥）') : fmt(defaultValue);
+        const detail = note ? (en ? ': ' : '：') + escapeCell(note) : '';
+        md.push(`| \`${field.key}\` | ${kind} | ${value} | ${tier} | ${escapeCell(text.label)}${detail} |`);
+        if (field.uiHint.tier !== 'locked') values[field.key] = defaultValue;
+      }
+      md.push('');
+      example[ns.namespace] = values;
+    }
+
+    return { md: md.join('\n'), json: `${JSON.stringify(example, null, 2)}\n` };
   };
 
   const described = describe();
@@ -371,12 +408,18 @@ try {
 
   if (VARIANT === undefined) {
     // 完整那份：本仓装着的全部插件
+    // Reuse the same English labels and help as Settings, including release-specific model names.
+    const require = createRequire(new URL('../packages/admin-server/package.json', import.meta.url));
+    const { require: loadTs } = require('tsx/cjs/api');
+    const { en } = loadTs('../apps/admin-web/src/i18n/config/en.ts', import.meta.url);
     const out = render(described);
+    const english = render(described, en);
     assertNotShrinking(out.json, OUT_JSON);
     fs.mkdirSync(path.dirname(OUT_MD), { recursive: true });
-    fs.writeFileSync(OUT_MD, out.md);
+    fs.writeFileSync(OUT_MD, english.md);
+    fs.writeFileSync(OUT_ZH, out.md);
     fs.writeFileSync(OUT_JSON, out.json);
-    console.log(`已生成 docs/config-reference.md（${described.length} 个配置面，${keys(described)} 个键）与 docs/config.example.json`);
+    console.log(`已生成 docs/config-reference.md、docs/config-reference.zh-CN.md（${described.length} 个配置面，${keys(described)} 个键）与 docs/config.example.json`);
   } else {
     // 声明的某一份：prepare 已在 createApp 之前摘过东西，这里再按 omitNamespaces 略去整面
     const omit = VARIANT.omitNamespaces ?? [];

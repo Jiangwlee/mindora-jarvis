@@ -230,8 +230,20 @@
     "helperPath": "",
     "screenshot": "always",
     "screenshotMaxWidth": 1280,
+    "livePilotRemember": false,
     "screenshotReuse": 0.01,
     "historyTurns": 8,
+    "enabled": true
+  },
+  "denoise": {
+    "mode": "off",
+    "spectralAlgorithm": "wiener",
+    "spectralStrength": 1.5,
+    "spectralFloor": 0.05,
+    "combinedOrder": "neural-first",
+    "normalize": "match",
+    "targetRmsDb": -20,
+    "peakLimitDb": -1,
     "enabled": true
   },
   "developer": {

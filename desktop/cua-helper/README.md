@@ -53,4 +53,4 @@ bash desktop/cua-helper/build.sh   # → desktop/cua-helper/bin/cua-helper（本
 
 ## LivePilot
 
-`op=livepilot` 用 `method` 指定动作，参数放在 `params` 内以保留嵌套的控件或卡片 ID。例如 `{"id":1,"op":"livepilot","method":"act.key","params":{"combo":"left"},"dry":true}`。`hands.cancel` 从读取线程直接中断当前动作。用户接管时会额外发出 `livepilotInterrupt` 事件，值为 `user` 或 `cancel`。卡片脚本和样式在构建时嵌入二进制。配置、限制和离线回放见 [LivePilot 说明](../../docs/livepilot-cua.md)。
+`op=livepilot` 用 `method` 指定动作，参数放在 `params` 内以保留嵌套的控件或卡片 ID。例如 `{"id":1,"op":"livepilot","method":"act.key","params":{"combo":"left"},"dry":true}`。`hands.cancel` 从读取线程直接中断当前动作。用户接管时会额外发出 `livepilotInterrupt` 事件，值为 `user` 或 `cancel`。卡片脚本和样式在构建时嵌入二进制。配置、限制和离线回放见 [LivePilot 说明](../../docs/livepilot-cua.zh-CN.md)。

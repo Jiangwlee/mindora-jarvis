@@ -1,5 +1,7 @@
 # Languages and translations
 
+English · [简体中文](languages.zh-CN.md) · [Developer guide](index.md)
+
 CPM-o Desktop ships six built-in interface languages: Simplified Chinese (`zh-CN`), English (`en`),
 French (`fr`), Russian (`ru`), Japanese (`ja`) and Korean (`ko`). You can add more languages as JSON
 packs without rebuilding the application or waiting for a new release.

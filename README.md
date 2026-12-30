@@ -10,7 +10,7 @@
 
 [![Download installer](https://img.shields.io/badge/Download%20installer-2ea44f?style=flat-square&logo=github&logoColor=white)](https://github.com/OpenBMB/CPM-o-Desktop/releases)
 
-[News](#news) · [Introduction](#introduction) · [Capabilities](#capabilities) · [Demo & Metric](#demo--metric) · [Quick start](#quick-start) · [FAQ](#faq) · [Community](#community) · [Citation](#citation) · [License](#license)
+[News](#news) · [Introduction](#introduction) · [Capabilities](#capabilities) · [Demo & Metric](#demo--metric) · [Quick start](#quick-start) · [Developer guide](docs/index.md) · [FAQ](#faq) · [Community](#community) · [Citation](#citation) · [License](#license)
 
 English · [简体中文](README.zh-CN.md)
 
@@ -286,7 +286,7 @@ If you use CPM-o Desktop in your research, please cite the software using this B
 
 CPM-o Desktop is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) and [THIRD-PARTY.md](THIRD-PARTY.md) for third-party licenses, asset sources and components distributed separately.
 
-## 💬 Community
+## Community
 
 - For technical issues and feature requests, please open a [GitHub Issues](https://github.com/OpenBMB/CPM-o-Desktop/issues/new/choose). Include your platform, app version and steps to reproduce a bug.
 - [Read the contribution guide](CONTRIBUTING.md) for development and test commands, and meet the [contributors](CONTRIBUTORS.md).

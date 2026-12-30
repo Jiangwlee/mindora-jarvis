@@ -1,9 +1,9 @@
 # CPM-o Desktop 使用手册
 
+[English](user-guide.md) · 简体中文 · [开发文档](index.zh-CN.md)
+
 > 面向从 Releases 下载桌面版、日常用它说话办事的用户。想自己构建、改代码、参与开发，看
-> [README](../README.md) 和 [CONTRIBUTING](../CONTRIBUTING.md)。
->
-> English version: [user-guide.md](user-guide.md).
+> [README](../README.zh-CN.md) 和 [CONTRIBUTING](../CONTRIBUTING.md)。
 >
 > 本文按简体中文界面写。界面支持 English / 简体中文 / Français / Русский / 日本語 / 한국어 六种语言，
 > 跟随系统、切换不用刷新（Coding 前台目前只有中英两种）。小版本之间按钮措辞可能略有出入，以界面为准。
@@ -50,13 +50,13 @@ CPM-o Desktop 是一个能直接对话的桌面助手，由两个模型配合工
   **不需要注册任何账号**。
 
 > 想看架构层面的设计（两个模型怎么分工、插件容器、方言层、委派协议），见
-> [architecture.md](architecture.md)。
+> [architecture.zh-CN.md](architecture.zh-CN.md)。
 
 ## 2. 下载与安装
 
 ### 2.1 从哪里拿
 
-从 [Releases](../../../releases) 页下载。每个版本提供这些文件：
+从 [Releases](https://github.com/OpenBMB/CPM-o-Desktop/releases) 页下载。每个版本提供这些文件：
 
 | 文件 | 平台 |
 | --- | --- |
@@ -138,7 +138,7 @@ tar -xzf cpm-o-desktop-<版本>-linux-amd64.tar.gz
 | Windows | `%USERPROFILE%\.cpm-harness` |
 
 里面主要几项：`data/`（SQLite 库：会话、录音、记忆、成果）、`logs/desktop.log`（应用日志）、
-`config.json`（可选的手写配置文件）、`models/`（本机语音转写等模型）。在「设置 › 数据与隐私 ›
+[`config.json`](config-reference.zh-CN.md)（可选的手写配置文件）、`models/`（本机语音转写等模型）。在「设置 › 数据与隐私 ›
 数据位置」里可以直接在文件管理器中定位，也能导出脱敏后的当前配置。
 
 ## 3. 第一次打开与系统授权
@@ -221,11 +221,9 @@ Snap）管理，浏览器里打开界面时还要过浏览器自己那一关。
 | `semantic-v5` | MiniCPM-o 5.5 实时部署（audio / omni） | 不需要 —— 音色通过 `ref_audio_lang`（`zh` / `en`）选择 |
 | `gpt-live` / `moss-live` / `gemini-live` / `qwen-omni-realtime` | 选上面这些服务商时自动固定 | 不需要 |
 
-省事的入口：
+**测试连接**：用页面上的值真发一次握手（GPT-Live 只握手，不会开会话），通过再保存。
 
-- **测试连接**：用页面上的值真发一次握手（GPT-Live 只握手，不会开会话），通过再保存。
-
-> 自建或获取一个 MiniCPM-o 实时语音端点的完整步骤不在本仓（待补）；本手册只讲客户端这一侧的接法。
+> 在 Apple 芯片 Mac 上，可以从「设置 → 模型与端点」[本地部署 MiniCPM-o 5.5](local-o55.zh-CN.md)。其他服务商的配置见[前台模型服务商](frontend-providers.zh-CN.md)。
 
 ### 4.2 任务模型（必需）
 
@@ -258,7 +256,7 @@ API Key：
 的语音会被硬按中文解出汉字；要说这些语言，在设置里把转写换成外部服务（「转写方式」选外部，
 OpenAI-compatible 或自定义 HTTP）并把「语言」填成对应语言码（如 `pt`）。其它语言的口播回复受语音模型
 本身限制（参考音频只覆盖中英）。助手按你说话的语言回复，听不出语种时才回落本次会话的「语种」选项。
-详见 [asr.md](./asr.md)。
+详见 [asr.zh-CN.md](./asr.zh-CN.md)。
 
 ### 4.4 Embedding 记忆检索（可选）
 
@@ -548,7 +546,7 @@ OpenAI-compatible 或自定义 HTTP）并把「语言」填成对应语言码（
 - **待办**：后台在任务里记下的待办，也可以自己「添加待办」。
 
 后台还可以派**子任务**（由它自己接着做）和**子智能体**（本机的 Claude Code、Codex 等 CLI），进度和
-审批都会回到这里和对话页。子智能体的接法与限制见 [sub-agents.md](sub-agents.md)。
+审批都会回到这里和对话页。子智能体的接法与限制见 [sub-agents.zh-CN.md](sub-agents.zh-CN.md)。
 
 ### 8.2 成果
 
@@ -606,6 +604,8 @@ OpenAI-compatible 或自定义 HTTP）并把「语言」填成对应语言码（
 
 ### 8.7 桌宠
 
+在 macOS 上，可通过指令操作模式下的 [LivePilot](livepilot-cua.zh-CN.md) 用语音控制电脑。指南介绍了权限、截图以及如何暂停或叫停操作。
+
 桌面右下角的小角色，桌面客户端里默认开启。点它就能开始一次语音会话，和对话页是同一个会话。
 
 - **左键**：开始对话；说话时点它可以打断。
@@ -617,8 +617,8 @@ OpenAI-compatible 或自定义 HTTP）并把「语言」填成对应语言码（
 - 同一时刻只有一个语音会话：会话在主面板里时，点桌宠会打开主面板；会话在桌宠里时，主面板只能看不能说。
 
 开箱自带自研的**灵动圆球 Orb**（纯 canvas 绘制）。想换 Live2D 角色：自己准备 Cubism 4/5 Core 运行时与
-角色包，代码支持，素材与运行时由用户自备，见 [pet-live2d.md](pet-live2d.md) 与
-[desktop-pet.md](desktop-pet.md)。桌面级差异（全屏空间、多桌面）只在 macOS 上有。
+角色包，代码支持，素材与运行时由用户自备，见 [pet-live2d.zh-CN.md](pet-live2d.zh-CN.md) 与
+[desktop-pet.zh-CN.md](desktop-pet.zh-CN.md)。桌面级差异（全屏空间、多桌面）只在 macOS 上有。
 
 ### 8.8 浏览器伴读
 
@@ -632,7 +632,7 @@ OpenAI-compatible 或自定义 HTTP）并把「语言」填成对应语言码（
 3. 点「加载已解压的扩展程序」，选刚导出的那个文件夹。
 
 桥是只绑 `127.0.0.1` 的本机 WebSocket，带令牌与 Origin 校验。细节与「为什么不是 MCP」见
-[reading-companion.md](reading-companion.md)。
+[reading-companion.zh-CN.md](reading-companion.zh-CN.md)。
 
 ## 9. Coding 前台
 
@@ -656,7 +656,7 @@ coding agent**——Claude Code、Codex、DeepSeek Harness、Grok、OpenCode、O
   初始化成 git 并用 worktree。
 - 界面目前只有中文和英文。
 
-完整链路（工作区、语音点名、交接、授权、口播摘要）见 [coding-front-door.md](coding-front-door.md)。
+完整链路（工作区、语音点名、交接、授权、口播摘要）见 [coding-front-door.zh-CN.md](coding-front-door.zh-CN.md)。
 
 ## 10. 常见问题
 
@@ -787,7 +787,7 @@ CPM Harness 是这个应用以前的名字，现在叫 CPM-o Desktop，还是同
 x64 预编译）；Linux 机器没装中文字体时界面中文会显示成方块，`.deb` 会推荐一个中文字体包，用
 `--no-install-recommends` 安装或使用便携包时请自己装一个。
 
-各平台细节与自行打包见 [multiplatform.md](multiplatform.md)。
+各平台细节与自行打包见 [multiplatform.zh-CN.md](multiplatform.zh-CN.md)。
 
 ## 12. 反馈、贡献与许可
 
