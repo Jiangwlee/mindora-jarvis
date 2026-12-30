@@ -10,11 +10,17 @@
 
 [![直接下载安装包](https://img.shields.io/badge/%E7%9B%B4%E6%8E%A5%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E5%8C%85-2ea44f?style=flat-square&logo=github&logoColor=white)](https://github.com/OpenBMB/CPM-o-Desktop/releases)
 
-[项目简介](#项目简介) · [核心能力](#核心能力) · [演示与评测](#演示与评测) · [快速开始](#快速开始) · [常见问题](#常见问题) · [社区](#社区) · [引用](#引用) · [许可证](#许可证)
+[News](#news) · [项目简介](#项目简介) · [核心能力](#核心能力) · [演示与评测](#演示与评测) · [快速开始](#快速开始) · [常见问题](#常见问题) · [社区](#社区) · [引用](#引用) · [许可证](#许可证)
 
 [English](README.md) · 简体中文
 
 </div>
+
+## News
+
+- **2026-12-30** · Apple 芯片 Mac 现已支持[一键本地部署 MiniCPM-o 5.5 Q4_K_M](docs/local-o55.md)，建议使用 32 GB 统一内存。
+- **2026-12-30** · [LivePilot](docs/livepilot-cua.md) 为 macOS 带来类似 Skydive 的全双工电脑操作（CUA）体验。
+- **2026-12-29** · MiniCPM-o 5.5 权重已开源，可从 [Hugging Face](https://huggingface.co/openbmb/MiniCPM-o-5_5) 或 [ModelScope](https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5) 下载。
 
 ## 项目简介
 
@@ -39,6 +45,7 @@ CPM-o Desktop 通过异步消息总线将实时对话与任务执行分开。后
 | 能力 | 使用方式 |
 | --- | --- |
 | 全双工对话 | 在同一会话里共享摄像头或屏幕，随时打断语音回复，也能切换到文字。可用[本机语音识别](docs/asr.md)生成转写。 |
+| 全双工电脑操作（CUA） | [LivePilot](docs/livepilot-cua.md) 一边操作 Mac，一边听你说。先说「打开下载文件夹」，趁窗口打开时接着说「把最新的两份 PDF 并排显示」。执行中也能用语音改口、暂停或叫停。 |
 | 任务管理 | 给进行中的任务追加要求，并行启动其他任务，查看工具调用或停止任务。后台需要确认细节时，可语音回答或在屏幕上点选。 |
 | 工具与插件 | 通过 Cordis 插件扩展功能，接入 MCP 服务，或在 `tools/dynamic/` 下动态注册工具。新工具经审核后启用。 |
 | 本机 Agent | 通过 ACP 接入 Codex、Claude Code 等命令行 Agent，在已登记的工作区中运行，也可用 Git worktree 隔离改动。 |
@@ -121,13 +128,15 @@ CPM-o Desktop 通过异步消息总线将实时对话与任务执行分开。后
 </details>
 
 <details>
-<summary><b>指令模式</b> · 说一句或键入一句电脑操作指令，屏幕上照做、不出声</summary>
+<summary><b>指令模式</b> · LivePilot 边听边操作，随时可以改口</summary>
 
-在**设置 → 桌宠 → 桌宠模式**里选择「指令操作（不出声）」（也可在桌宠右键菜单「模式」里切换）。说一句或键入一句电脑操作指令，比如「打开 Safari 搜一下这周末的天气」：由指令模式模型（或 MiniCPM-o 5.5 的 Freefall 模式直接接管）规划成行命令，本机辅助进程负责执行，屏幕上出现伴随光标、圈选、提示与标注，只用短气泡显示进度，不出声。
+在**设置 → 桌宠 → 桌宠模式**中选择「指令操作」，再将控制方式设为 **LivePilot**。MiniCPM-o 5.5 持续听你说话，后台模型同时查看当前窗口、点击、输入并核对结果。你可以随时补充下一步，或说「等等，改成……」调整目标。手动接管键鼠会暂停操作，按 Esc 可停止。
+
+也可以使用默认的本地语音识别模式，或由 MiniCPM-o 5.5 直接控制的 Freefall 模式。配置和示例见 [LivePilot 使用说明](docs/livepilot-cua.md)。
 
 <img src="docs/assets/readme/command-mode-zh.png" width="100%" alt="设置 › 桌宠：桌宠模式下拉展开，可选「语音对话」与「指令操作（不出声）」，右侧为模式说明" />
 
-需要 macOS 桌面客户端，并授予辅助功能与屏幕录制权限。设置与说明见[桌宠](docs/desktop-pet.md)与 [cua 配置参考](docs/config-reference.md#cua)。
+需要 macOS 桌面客户端和辅助功能权限。LivePilot 可以只读取辅助功能控件；如需截图，请在 macOS 14 或更高版本中授予屏幕录制权限。详见[桌宠](docs/desktop-pet.md)与 [CUA 配置参考](docs/config-reference.md#cua)。
 
 </details>
 

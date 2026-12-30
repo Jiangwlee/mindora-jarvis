@@ -56,7 +56,7 @@ LivePilot 卡片默认使用带圆角的 macOS 毛玻璃。`style.background` �
 
 ## 和 OpenGenie 的接法差异
 
-扩展执行能力来自 `genie-skydive` 的 `skydive-mvp` 工作区，基于 `a682845`。旧版 Classic、独立浏览器自动化和 OpenGenie 的语音设备管理没有随包引入。
+LivePilot 借鉴 OpenGenie Skydive 的全双工电脑操作方式：前台持续听取语音指令，后台观察并操作当前窗口。它使用桌面端自己的麦克风和本机辅助进程，无需另外安装 OpenGenie。
 
 - `screenshot=auto` 不会绕过系统权限。不能截图时，连续两次只刷新且界面不变会停下提问。当前任务中的关键词与聚焦搜索框内容一致时，同名可定位结果优先进入 AX 列表，模型仍须核对类别和打开后的内容。`CUA_TRACE=1` 的 `livepilot_obs` 只记数量、耗时和标记（含 `capture_blocked`、`search_active`、`search_hits`），不记搜索词或元素内容。
 - `interaction-bridge` 仅将 LivePilot 语音交给 MiniCPM-o 5.5 理解，禁用独立转写。前台只注册 `delegate_task`，按当前模型配置决定是否生成聊天音频。开启语音回复时，主会话和朗读连接都通过 `tts_prompt_audio` 提交与 OpenGenie 相同的随包默认 WAV。若资源缺失，保留语音输入和文字回复。委派和操作回执保持安静。用户可说“先别说话”“以后做完都说一声”“恢复默认”。明确的会话偏好持续到断开，临时偏好持续五分钟。偏好只匹配明确表达，不额外请求语言模型。
