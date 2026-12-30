@@ -18,9 +18,9 @@ English · [简体中文](README.zh-CN.md)
 
 ## News
 
-- **2026-12-30** · [Run MiniCPM-o 5.5 Q4_K_M locally](docs/local-o55.md) with one click on Apple Silicon Macs (32 GB of unified memory recommended).
-- **2026-12-30** · [LivePilot](docs/livepilot-cua.md) brings Skydive-style full-duplex computer use (CUA) to macOS.
-- **2026-12-29** · MiniCPM-o 5.5 weights are now open source on [Hugging Face](https://huggingface.co/openbmb/MiniCPM-o-5_5) and [ModelScope](https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5).
+- **2026-12-30** · 💻 [Run MiniCPM-o 5.5 Q4_K_M locally](docs/local-o55.md) with one click on Apple Silicon Macs (32 GB of unified memory recommended).
+- **2026-12-30** · 🎙️ [LivePilot](docs/livepilot-cua.md) brings Skydive-style full-duplex computer use (CUA) to macOS.
+- **2026-12-29** · 🤗 MiniCPM-o 5.5 weights are now open source on [Hugging Face](https://huggingface.co/openbmb/MiniCPM-o-5_5) and [ModelScope](https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5).
 
 ## Introduction
 

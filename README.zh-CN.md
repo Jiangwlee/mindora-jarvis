@@ -18,9 +18,9 @@
 
 ## News
 
-- **2026-12-30** · Apple 芯片 Mac 现已支持[一键本地部署 MiniCPM-o 5.5 Q4_K_M](docs/local-o55.md)，建议使用 32 GB 统一内存。
-- **2026-12-30** · [LivePilot](docs/livepilot-cua.md) 为 macOS 带来类似 Skydive 的全双工电脑操作（CUA）体验。
-- **2026-12-29** · MiniCPM-o 5.5 权重已开源，可从 [Hugging Face](https://huggingface.co/openbmb/MiniCPM-o-5_5) 或 [ModelScope](https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5) 下载。
+- **2026-12-30** · 💻 Apple 芯片 Mac 现已支持[一键本地部署 MiniCPM-o 5.5 Q4_K_M](docs/local-o55.md)，建议使用 32 GB 统一内存。
+- **2026-12-30** · 🎙️ [LivePilot](docs/livepilot-cua.md) 为 macOS 带来类似 Skydive 的全双工电脑操作（CUA）体验。
+- **2026-12-29** · 🤗 MiniCPM-o 5.5 权重已开源，可从 [Hugging Face](https://huggingface.co/openbmb/MiniCPM-o-5_5) 或 [ModelScope](https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5) 下载。
 
 ## 项目简介
 
