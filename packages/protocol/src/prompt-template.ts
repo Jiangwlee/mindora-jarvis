@@ -2,6 +2,7 @@ import type { PromptLanguageBase } from './prompt-language';
 
 /** 前台/后台共享的会话运行时上下文。 */
 export interface SessionRuntimeContext {
+  inspectSource?: boolean;
   sessionId: string;
   timezone: string;
   locale: string;

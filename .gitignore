@@ -45,3 +45,5 @@ data/
 # Local build output and reports
 out/
 desktop/cua-helper/bin/
+
+graphify-out/

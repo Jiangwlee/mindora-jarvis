@@ -1588,6 +1588,7 @@ interface ForegroundAudioMeta {
   forceListen?: boolean;
   videoFrames?: string[];
   framingSeq?: number;
+  sources?: VideoFrameMessage['sources'];
 }
 
 class CoreInteractionDuplex implements InteractionDuplex {
@@ -1708,6 +1709,13 @@ class CoreInteractionDuplex implements InteractionDuplex {
   private speakNudgeAttempts = 0;
   /** 上一次戳出的 force_listen 尚未被 unit 消费（消费后才起下一次计时，避免连续计时叠成一次）。 */
   private speakNudgeAwaitingUnit = false;
+  private inspectSource = false;
+  // Resolve a point against the unit actually being processed, not a newer browser layout.
+  private latestSources: VideoFrameMessage['sources'];
+  private framingSources: VideoFrameMessage['sources'];
+  private readonly layouts = new Map<string, NonNullable<VideoFrameMessage['sources']>>();
+  private overview: VideoFrameMessage['sources'];
+  private inspection: { requestId: string; timer: NodeJS.Timeout; finish: (available: boolean) => void } | undefined;
   private lastVideoFrame: string | undefined;
   /** lastVideoFrame 到达 core 的时刻与来源（video_frame_age_ms 指标：切点时这一帧已经旧了多久）。跨代保留，与 lastVideoFrame 同口径。 */
   private lastVideoFrameAt: number | undefined;
@@ -2010,6 +2018,9 @@ class CoreInteractionDuplex implements InteractionDuplex {
         pending.resolve(message);
         break;
       }
+      case 'client.inspect.result':
+        if (this.inspection?.requestId === message.requestId) this.inspection.finish(message.available);
+        break;
       case 'client.photo.result': {
         const pending = this.photoRequests.get(message.requestId);
         if (pending === undefined) break;
@@ -2180,6 +2191,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
       pending.resolve({ type: 'client.location.result', requestId, status: 'unavailable', message: '会话已结束。' });
     }
     this.locationRequests.clear();
+    this.clearInspection();
     for (const [requestId, pending] of this.openUrlRequests) {
       clearTimeout(pending.timer);
       pending.resolve({ type: 'client.open_url.result', requestId, status: 'unavailable', message: '会话已结束。' });
@@ -2232,6 +2244,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
   private async startSession(options: SessionStartMessage['options']): Promise<void> {
     const muteOnConnect = options.muteOnConnect;
     if (this.sessionId !== undefined) return; // 幂等：重复 session.start 忽略
+    this.inspectSource = options.inspectSource === true && options.video === true && options.fc !== false && !options.surface;
     const ctx = this.center.context;
     // 插件级开关（消融说明 §四①）：停用时优雅拒绝，不崩、不断浏览器连接
     if (!this.center.enabled) {
@@ -2335,6 +2348,13 @@ class CoreInteractionDuplex implements InteractionDuplex {
       this.recordWireNote('profile', { name: this.profile.name, mode: this.profile.mode, frontendTools: this.profile.frontendTools });
     }
 
+    if (this.inspectSource) this.cleanups.push(adapter.onOutbound(event => {
+      if (event.type === 'session.init') {
+        this.clearInspection();
+        this.layouts.clear();
+        this.overview = undefined;
+      }
+    }));
     if (this.livePilotAudio) this.cleanups.push(adapter.onOutbound(event => {
       if (event.type === 'session.init') this.liveSpeech.resetTransport();
       if (event.type === 'input.append') this.liveSpeech.sent(event.input_id);
@@ -3425,7 +3445,8 @@ class CoreInteractionDuplex implements InteractionDuplex {
       return;
     }
     if (frame.track === 'video') {
-      const payload = frame.payload as { jpeg: string; source?: unknown };
+      const payload = frame.payload as VideoFrameMessage;
+      if (this.inspectSource) this.latestSources = payload.sources;
       this.lastVideoFrame = payload.jpeg;
       this.lastVideoFrameAt = frame.ts;
       this.lastVideoFrameSource = typeof payload.source === 'string' ? payload.source : undefined;
@@ -3443,6 +3464,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
     // video 模式每 unit 附最后一帧（audio 模式下 framer 自动忽略）
     const videoFrames = this.lastVideoFrame !== undefined ? [this.lastVideoFrame] : undefined;
     const meta: ForegroundAudioMeta = {
+      sources: this.latestSources,
       ...(forceListen ? { forceListen: true } : {}),
       ...(videoFrames !== undefined ? { videoFrames } : {}),
       ...(framingSeq !== undefined ? { framingSeq } : {}),
@@ -3463,6 +3485,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
       this.speakNudgeAwaitingUnit = false;
       if (this.speakNudgeAttempts < this.center.config.speakNudgeMaxAttempts) this.scheduleSpeakNudge();
     }
+    this.framingSources = meta.sources;
     this.framingAudioSeq = meta.framingSeq;
     try {
       this.center.context.o5.pushAudio({
@@ -3474,6 +3497,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
       // 分帧器关闭等瞬态：丢本片，不拖累时钟
     } finally {
       this.framingAudioSeq = undefined;
+      this.framingSources = undefined;
     }
   }
 
@@ -3757,6 +3781,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
       sessionStartedAt: this.sessionStartedAt,
       currentTimeIso: new Date().toISOString(),
       enabledTools,
+      ...(this.inspectSource ? { inspectSource: true } : {}),
       ...(this.surface === 'coding' || this.surface === 'cua' ? { surface: this.surface } : {}),
       ...(this.mediaMode !== undefined ? { mediaMode: this.mediaMode } : {}),
     };
@@ -3766,6 +3791,30 @@ class CoreInteractionDuplex implements InteractionDuplex {
    * 请求持有窗口用默认浏览器打开一个网址（前台 open_url）。只接受 http / https 的完整地址——
    * 其它协议直接按 unavailable 回，不下发帧（桌面侧 /app/open-external 也只放行 http/https/mailto）。
    */
+  private clearInspection(): void {
+    if (this.inspection) clearTimeout(this.inspection.timer);
+    this.inspection = undefined;
+  }
+
+  private inspectWindow(toolCallId: string, raw: string, startedAt: number): void {
+    const finish = (available: boolean) => {
+      if (this.inspection?.requestId === toolCallId) this.clearInspection();
+      this.backfill(toolCallId, available ? '接下来三帧单独显示该窗口。' : '目标窗口不可用，请看当前画面。',
+        startedAt, available ? 'done' : 'failed', { name: 'inspect_source', refId: toolCallId });
+    };
+    if (!this.enabledToolNames.has('inspect_source') || this.inspection || !this.overview?.length) return finish(false);
+    let point: { x: number; y: number } | null;
+    try { point = JSON.parse(raw); } catch { return finish(false); }
+    if (!point || !Number.isInteger(point.x) || !Number.isInteger(point.y)) return finish(false);
+    const { x, y } = point;
+    const target = this.overview.find(box => box.left <= x && x <= box.right && box.top <= y && y <= box.bottom);
+    if (!target) return finish(false);
+    const timer = setTimeout(() => finish(false), 4000);
+    timer.unref?.();
+    this.inspection = { requestId: toolCallId, timer, finish };
+    this.emit({ type: 'client.inspect.request', requestId: toolCallId, sourceId: target.id });
+  }
+
   private requestClientOpenUrl(url: string, timeoutMs = 8_000): Promise<ClientOpenUrlResultMessage> {
     const requestId = `url_${randomUUID().slice(0, 8)}`;
     return new Promise((resolve) => {
@@ -3829,6 +3878,11 @@ class CoreInteractionDuplex implements InteractionDuplex {
     const now = Date.now();
     this.rotation.noteUnit(unitIndex);
     // 锁相参考：凑满本 unit 的上行块 + 切完后的余量 → 浏览器在凑满下一个 unit 的那一块之前抓帧（只在由上行块切出时带）
+    if (this.framingSources?.length) {
+      // Bound metadata even when the upstream queue drops old units. Never keep JPEGs here.
+      if (this.layouts.size >= 32) this.layouts.delete(this.layouts.keys().next().value!);
+      this.layouts.set(unit.input_id, this.framingSources);
+    }
     const audioSeq = this.framingAudioSeq;
     let pendingSamples: number | undefined;
     if (audioSeq !== undefined) {
@@ -3911,6 +3965,10 @@ class CoreInteractionDuplex implements InteractionDuplex {
     if (this.stopping || this.backendClosed) return;
     if (this.handoff && !this.backendUp) return;
     if (event.type === 'response.unit.started') {
+      if (this.inspectSource) {
+        this.overview = event.input_id ? this.layouts.get(event.input_id) : undefined;
+        if (event.input_id) this.layouts.delete(event.input_id);
+      }
       for (const result of event.tool_events) {
         if (result.type === 'tool_result') this.handoffResults.consumeCall(this.internalToolCallId(result.tool_call_id));
       }
@@ -4363,6 +4421,7 @@ class CoreInteractionDuplex implements InteractionDuplex {
 
   private handleToolCallAborted(event: ResponseToolCallAbortedEvent): void {
     const toolCallId = event.tool_call_id;
+    if (this.inspection?.requestId === toolCallId) this.clearInspection();
     const outcome = this.pipes.abort(toolCallId, event.name ?? '');
     if (outcome.previous === 'closed') return; // 结果已回填后才到的放弃：无事可做
     const recovered = this.recoverMalformedToolCall(event);
@@ -4730,6 +4789,8 @@ class CoreInteractionDuplex implements InteractionDuplex {
         });
     } else if (name === 'open_url') {
       void this.handleOpenUrl(toolCallId, name, argsRaw, startedAt);
+    } else if (name === 'inspect_source') {
+      this.inspectWindow(toolCallId, argsRaw, startedAt);
     } else if (name === 'take_photo') {
       void this.handleTakePhoto(toolCallId, name, argsRaw, startedAt);
     } else if (isReadingCompanionForegroundTool(name)) {
@@ -7564,7 +7625,16 @@ export class InteractionBridgeCenter extends ConfigurablePlugin<typeof interacti
     // cua freefall：直接用 cua 指令模型工具定义（act / find / check / say / draw），不掺任何标准工具
     const cuaLocale = cua ? cuaPromptLanguage(runtimeInput.locale) : undefined;
     const livePilot = cua && this.ctx.cua?.route === 'livepilot';
-    const toolDefinitions = livePilot ? livePilotTools : cuaLocale !== undefined ? cuaPlannerToolDefs(cuaLocale) : orderToolsForTraining(surface.toolDefinitions);
+    const toolDefinitions: ToolDefinition[] = livePilot ? livePilotTools : cuaLocale !== undefined ? cuaPlannerToolDefs(cuaLocale) : orderToolsForTraining(surface.toolDefinitions);
+    if (runtimeInput.inspectSource && runtimeInput.mediaMode === 'video' && foregroundTools && !backendOff && extras.taskPrompt === undefined) {
+      toolDefinitions.push({ type: 'function', function: {
+        name: 'inspect_source', description: '单独查看多窗口画布中的一个窗口。指定目标窗口中心点，左上角为(0,0)，右下角为(1000,1000)。',
+        parameters: { type: 'object', properties: {
+          x: { type: 'integer', description: '横坐标，左到右 0 到 1000' },
+          y: { type: 'integer', description: '纵坐标，上到下 0 到 1000' },
+        }, required: ['x', 'y'], additionalProperties: false },
+      } });
+    }
     const enabledTools = toolDefinitions.map((tool) => tool.function.name);
     const runtime = { ...runtimeInput, enabledTools, currentTimeIso: new Date().toISOString() };
     // 长期记忆（偏好 / 事实 / 约定 / 未完成待办）：每次 init 都带（含首代），排在会话切换记忆之前，同属记忆段、预算优先于前部大块；
@@ -7639,7 +7709,8 @@ export class InteractionBridgeCenter extends ConfigurablePlugin<typeof interacti
     const finalTaskPrompt = assembleForegroundTaskPrompt(
       {
         blocks: [duplexProtocol, renderedTaskPrompt, runtimeContext],
-        policy: [...policySegments, generatedToolHints],
+        policy: [...policySegments, generatedToolHints, ...(enabledTools.includes('inspect_source')
+          ? ['用户要求读多窗口中的文字、数字或代码时，先调用 inspect_source 查看目标窗口，收到独立画面后再回答。单窗口直接读。'] : [])],
         carryover,
         protocol: delegating ? segments.delegationProtocol.trim() : '',
         tail: tailSegments,

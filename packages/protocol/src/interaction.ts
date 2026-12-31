@@ -44,6 +44,8 @@ export type AudioChunkMessage = z.infer<typeof audioChunkMessageSchema>;
 /** 上行视频帧：摄像头 / 屏幕共享 / 屏幕+摄像头合成，每 unit 一帧 JPEG（抓帧时机锁在 unit 切点前，见 unit.tick.audioSeq）。 */
 export const videoFrameMessageSchema = z.object({
   type: z.literal('video.frame'),
+  // Boxes in the actual (letterboxed) overview, normalized to 0..1000. Never sent to O5.
+  sources: z.array(z.object({ id: z.string(), left: z.number(), top: z.number(), right: z.number(), bottom: z.number() })).optional(),
   /** base64 JPEG（不含 data: 前缀）。 */
   jpeg: z.string(),
   /**
@@ -91,6 +93,7 @@ export type SessionSurface = (typeof SESSION_SURFACES)[number];
 export const sessionStartMessageSchema = z.object({
   type: z.literal('session.start'),
   options: z.object({
+    inspectSource: z.boolean().optional(),
     /** 连接后即静音（静音帧照发，音频时钟红线）。 */
     muteOnConnect: z.boolean(),
     /**
@@ -287,6 +290,7 @@ export const interactionClientMessageSchema = z.discriminatedUnion('type', [
   clientLocationResultMessageSchema,
   clientOpenUrlResultMessageSchema,
   clientPhotoResultMessageSchema,
+  z.object({ type: z.literal('client.inspect.result'), requestId: z.string(), available: z.boolean() }),
   cardEventMessageSchema,
   audioInjectMessageSchema,
   audioInjectStopMessageSchema,
@@ -790,6 +794,7 @@ export const interactionServerMessageSchema = z.discriminatedUnion('type', [
   clientLocationRequestMessageSchema,
   clientOpenUrlRequestMessageSchema,
   clientPhotoRequestMessageSchema,
+  z.object({ type: z.literal('client.inspect.request'), requestId: z.string(), sourceId: z.string() }),
   photoTakenMessageSchema,
   cardUpdateMessageSchema,
   // 大段内容卡片（大段代码/文件编辑/长文）：与 card.update 并列的独立帧，

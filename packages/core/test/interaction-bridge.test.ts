@@ -92,6 +92,7 @@ async function createHarness(
     asr?: asrPlugin.AsrPluginConfig;
     /** session.start 的会话级视频意图（undefined=不携带，回落配置）。 */
     video?: boolean;
+    inspectSource?: boolean;
     /** o5-adapter.mediaMode 配置值（意图优先级测试用）。 */
     configMediaMode?: 'audio' | 'video';
     /** 是否给前台模型暴露 calculate。未指定时使用配置默认值。 */
@@ -196,6 +197,7 @@ async function createHarness(
     type: 'session.start',
     options: {
       muteOnConnect: false,
+      ...(options.inspectSource ? { inspectSource: true } : {}),
       ...(options.video !== undefined ? { video: options.video } : {}),
       ...(options.timezone !== undefined ? { timezone: options.timezone } : {}),
       ...(options.locale !== undefined ? { locale: options.locale } : {}),
@@ -922,6 +924,34 @@ describe('interaction-bridge', () => {
     // 视频旁路：JPEG 原样（base64 解码后）到达人脸引擎
     expect(faceEngine.fedJpegs.length).toBe(1);
     expect(faceEngine.fedJpegs[0]?.[0]).toBe(0x01);
+  });
+
+  it.each([true, false])('inspect_source uses only visible sources and correlates browser replies (capability %s)', async (inspectSource) => {
+    const { ctx, messages, duplex, outbound } = await createHarness({ dialect: 'semantic-v5', video: true, inspectSource });
+    duplex.handleClientMessage({ type: 'video.frame', jpeg: 'AQ==', source: 'screen', sources: [
+      { id: 'a', left: 0, top: 200, right: 450, bottom: 800 },
+      { id: 'b', left: 550, top: 200, right: 1000, bottom: 800 },
+    ] });
+    duplex.handleClientMessage({ type: 'audio.chunk', pcm16: silenceChunk(), seq: 0 });
+    await tick();
+    duplex.handleClientMessage({ type: 'video.frame', jpeg: 'Ag==', source: 'screen', sources: [] });
+    ctx.o5.handleServerEvent({ type: 'response.unit.started', input_id: 'unit_001', unit_index: 0, tool_events: [] });
+    const call = (id: string, x: number) => ctx.o5.handleServerEvent({ type: 'response.tool_call.done',
+      tool_call_id: id, name: 'inspect_source', args_raw: JSON.stringify({ x, y: 500 }) });
+    const result = (id: string) => outbound.find(e => e.type === 'input.tool_result' && e.tool_call_id === id);
+    call('gap', 500);
+    await waitFor(() => !!result('gap'));
+    expect(messages.some(m => m.type === 'client.inspect.request')).toBe(false);
+    call('detail', 750);
+    if (inspectSource) {
+      await waitFor(() => messages.some(m => m.type === 'client.inspect.request'));
+      expect(messages).toContainEqual({ type: 'client.inspect.request', requestId: 'detail', sourceId: 'b' });
+      duplex.handleClientMessage({ type: 'client.inspect.result', requestId: 'stale', available: true });
+      expect(result('detail')).toBeUndefined();
+      duplex.handleClientMessage({ type: 'client.inspect.result', requestId: 'detail', available: true });
+    }
+    await waitFor(() => !!result('detail'));
+    expect(result('detail')).toMatchObject({ result: expect.stringContaining(inspectSource ? '三帧' : '不可用') });
   });
 
   it('video 意图透传：session.start video:true → 会话级 mediaMode=video、URL 带 ?mode=omni、unit 附最后一帧', async () => {
